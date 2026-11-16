@@ -113,20 +113,6 @@ html {
   }
 }
 
-/* Print-friendly exports */
-@media print {
-  .masthead, .workflow-ribbon, .attack-card-top, .scoreboard-scope-switch, .brief-actions {
-    display: none !important;
-  }
-  body { background: #fff; color: #111; }
-  .divergence-panel, .dossier-panel, .headline-attack-card, .trust-scoreboard-card,
-  .evidence-panel, .claim-panel, .debate-court-section, .finvestigate-brief-section {
-    background: #fafafa;
-    border-color: #e5e5e5;
-    break-inside: avoid;
-  }
-}
-
 /* Masthead / Navigation */
 .masthead {
   display: flex;
@@ -3994,8 +3980,47 @@ html {
   display: none;
 }
 
+@page {
+  size: letter portrait;
+  margin: 14mm 16mm 16mm 16mm;
+}
+
 @media print {
-  /* Hide non-print application controls */
+  :root {
+    --bg-deep: #ffffff;
+    --bg-base: #ffffff;
+    --bg-card: #ffffff;
+    --bg-raised: #f8f9fa;
+    --bg-hover: #f1f3f5;
+
+    --border-hairline: #e2e8f0;
+    --border-focus: #cbd5e1;
+    --border-hover: #cbd5e1;
+
+    --text-primary: #0f172a;
+    --text-secondary: #334155;
+    --text-muted: #64748b;
+    --text-tertiary: #94a3b8;
+
+    --accent: #b45309;
+    --accent-muted: rgba(180, 83, 9, 0.08);
+    --accent-border: rgba(180, 83, 9, 0.25);
+    --accent-contrast: #ffffff;
+
+    --status-verified: #15803d;
+    --status-verified-bg: #f0fdf4;
+    --status-verified-border: #bbf7d0;
+
+    --status-rejected: #b91c1c;
+    --status-rejected-bg: #fef2f2;
+    --status-rejected-border: #fecaca;
+
+    --status-warning: #b45309;
+    --status-warning-bg: #fffbeb;
+    --status-warning-border: #fde68a;
+  }
+
+  /* Hide interactive screen navigation, modals, and screen active tab */
   .masthead,
   .picker-container,
   .provenance-bar,
@@ -4007,84 +4032,206 @@ html {
   .error-banner,
   .model-selector-pills,
   .text-link-btn,
+  .takeaway-actions-row,
   .streaming-progress-card,
-  button {
+  .modal-backdrop,
+  .screen-active-tab-container,
+  .workstation-viewport > .tab-pane {
     display: none !important;
   }
 
   body {
     background: #ffffff !important;
-    color: #111111 !important;
-    font-size: 11pt !important;
+    color: #0f172a !important;
+    font-size: 10pt !important;
+    line-height: 1.4 !important;
   }
 
   .app-shell {
     max-width: 100% !important;
     padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .workstation-viewport {
+    min-height: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    display: block !important;
   }
 
   /* Display printable dossier report cleanly */
   .printable-audit-report-container {
     display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  .printable-audit-report-container .tab-pane {
+    display: block !important;
+    animation: none !important;
+    gap: 0 !important;
   }
 
   .print-report-header {
-    border-bottom: 2pt solid #111111;
-    padding-bottom: 12pt;
-    margin-bottom: 18pt;
+    border-bottom: 2pt solid #0f172a;
+    padding-bottom: 10pt;
+    margin-bottom: 14pt;
+    page-break-after: avoid;
+    break-after: avoid;
   }
 
   .print-report-header h1 {
-    font-size: 20pt;
-    font-weight: bold;
+    font-size: 18pt;
+    font-weight: 800;
     color: #000000;
     margin-bottom: 4pt;
+    letter-spacing: -0.02em;
   }
 
   .print-report-header p {
-    font-size: 10pt;
-    color: #333333;
+    font-size: 9pt;
+    color: #334155;
     line-height: 1.4;
   }
 
+  /* Container cards: Allow natural flow across page breaks without forced empty gaps */
   .executive-banner-card,
+  .institutional-visual-card,
   .terminal-table-card,
   .forensic-card,
-  .pillar-card {
+  .executive-takeaway-card,
+  .debate-court-section,
+  .radar-header-banner,
+  .radar-divergence-section {
     background: #ffffff !important;
-    border: 1pt solid #cccccc !important;
-    color: #111111 !important;
-    page-break-inside: avoid;
+    border: 1pt solid #cbd5e1 !important;
+    color: #0f172a !important;
     box-shadow: none !important;
-    margin-bottom: 16pt !important;
+    margin-bottom: 14pt !important;
+    page-break-inside: auto !important;
+    break-inside: auto !important;
   }
 
+  /* Prevent awkward page breaks inside compact atomic units */
+  .executive-banner-card,
+  .institutional-visual-card,
+  .executive-takeaway-card,
+  .pillar-card,
+  .forensic-card-header,
+  .radar-header-banner,
+  .beneish-visual-chart-container,
+  .checklist-group,
+  .sloan-balance-band-visual,
+  .conviction-meter-container,
+  .conviction-drivers-grid,
+  .debate-agent-card,
+  .judge-synthesis-card,
+  .table-card-header,
+  .finding-card {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  /* Tables: Allow whole tables to split across pages cleanly, but avoid mid-row breaks */
   .terminal-financial-table,
   .forensic-detail-table {
-    border-collapse: collapse;
-    width: 100%;
+    border-collapse: collapse !important;
+    width: 100% !important;
+    page-break-inside: auto !important;
+    break-inside: auto !important;
+  }
+
+  .terminal-financial-table thead,
+  .forensic-detail-table thead {
+    display: table-header-group !important;
+  }
+
+  .terminal-financial-table tr,
+  .forensic-detail-table tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
   }
 
   .terminal-financial-table th,
   .forensic-detail-table th {
-    background: #f0f0f0 !important;
-    color: #000000 !important;
-    border: 1pt solid #999999 !important;
+    background: #f1f5f9 !important;
+    color: #0f172a !important;
+    border: 1pt solid #94a3b8 !important;
+    font-size: 8.5pt !important;
+    padding: 4pt 6pt !important;
   }
 
   .terminal-financial-table td,
   .forensic-detail-table td {
-    border: 1pt solid #cccccc !important;
-    color: #111111 !important;
+    border: 1pt solid #e2e8f0 !important;
+    color: #0f172a !important;
+    font-size: 8.5pt !important;
+    padding: 4pt 6pt !important;
   }
 
   .pillar-cards-grid {
     display: grid !important;
     grid-template-columns: repeat(2, 1fr) !important;
-    gap: 12pt !important;
+    gap: 10pt !important;
+    page-break-inside: auto !important;
+    break-inside: auto !important;
+  }
+
+  .pillar-card {
+    background: #ffffff !important;
+    border: 1pt solid #cbd5e1 !important;
+    color: #0f172a !important;
+    padding: 10pt !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
   }
 
   .pillar-score {
-    color: #000000 !important;
+    color: #0f172a !important;
+  }
+
+  /* Make evidence tags / citation chips render cleanly as static badges instead of being hidden */
+  .printable-audit-report-container button.argument-evidence-btn,
+  .printable-audit-report-container button.reference-chip {
+    display: inline-flex !important;
+    border: 1pt solid #cbd5e1 !important;
+    background: #f8f9fa !important;
+    color: #0f172a !important;
+    padding: 2pt 5pt !important;
+    font-size: 7.5pt !important;
+    border-radius: 3pt !important;
+    cursor: default !important;
+  }
+
+  /* Hide interactive-only buttons */
+  .printable-audit-report-container button:not(.argument-evidence-btn):not(.reference-chip) {
+    display: none !important;
+  }
+
+  /* Visual chart tracks in print */
+  .metric-bar-group,
+  .beneish-bar-item {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .bar-track,
+  .bar-track-wrap {
+    border: 1pt solid #cbd5e1 !important;
+    background: #f1f5f9 !important;
+  }
+
+  /* Ensure contrast on badges */
+  .status-pill,
+  .exchange-pill,
+  .cik-pill,
+  .verdict-pill,
+  .risk-badge,
+  .model-tag {
+    border: 1pt solid #94a3b8 !important;
+    background: #f8f9fa !important;
+    color: #0f172a !important;
   }
 }

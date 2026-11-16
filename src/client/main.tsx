@@ -299,44 +299,46 @@ function App() {
       {/* Active Tab Content Area */}
       {investigation && (
         <main className="workstation-viewport">
-          {activeTab === "overview" && (
-            <ExecutiveOverviewTab
-              investigation={investigation}
-              onInspectCalculation={inspectCalculation}
-              onNavigateToTab={handleTabChange}
-            />
-          )}
+          <div className="screen-active-tab-container">
+            {activeTab === "overview" && (
+              <ExecutiveOverviewTab
+                investigation={investigation}
+                onInspectCalculation={inspectCalculation}
+                onNavigateToTab={handleTabChange}
+              />
+            )}
 
-          {activeTab === "radar" && (
-            <ForensicRadarTab
-              investigation={investigation}
-              onInspectCalculation={inspectCalculation}
-            />
-          )}
-
-          {activeTab === "debate" && investigation.debate && (
-            <div className="tab-pane debate-tab-pane">
-              <DebatePanel
-                debate={investigation.debate}
-                company={investigation.company}
+            {activeTab === "radar" && (
+              <ForensicRadarTab
+                investigation={investigation}
                 onInspectCalculation={inspectCalculation}
               />
-            </div>
-          )}
+            )}
 
-          {activeTab === "lineage" && (
-            <div className="tab-pane lineage-tab-pane">
-              <EvidenceLineage
-                company={investigation.company}
-                calculations={investigation.calculations}
-                facts={investigation.facts}
-                selectedCalcId={selectedCalcId}
-                onSelectCalcId={setSelectedCalcId}
-                innerRef={evidencePanelRef}
-              />
-              <ClaimCheckerPanel claimChecks={investigation.claimChecks} />
-            </div>
-          )}
+            {activeTab === "debate" && investigation.debate && (
+              <div className="tab-pane debate-tab-pane">
+                <DebatePanel
+                  debate={investigation.debate}
+                  company={investigation.company}
+                  onInspectCalculation={inspectCalculation}
+                />
+              </div>
+            )}
+
+            {activeTab === "lineage" && (
+              <div className="tab-pane lineage-tab-pane">
+                <EvidenceLineage
+                  company={investigation.company}
+                  calculations={investigation.calculations}
+                  facts={investigation.facts}
+                  selectedCalcId={selectedCalcId}
+                  onSelectCalcId={setSelectedCalcId}
+                  innerRef={evidencePanelRef}
+                />
+                <ClaimCheckerPanel claimChecks={investigation.claimChecks} />
+              </div>
+            )}
+          </div>
 
           {/* Printable Report Section (Rendered strictly during window.print()) */}
           <div className="printable-audit-report-container">
