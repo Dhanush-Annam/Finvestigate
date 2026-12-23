@@ -1,7 +1,8 @@
-import { createClient, type Client, type InStatement } from "@libsql/client";
-import { readFile, readdir } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve, join } from "node:path";
+import { CURRENT_SQL, PUBLISHED_SQL, VERSIONS_SQL, migrations, versionList, preparePublication, freshEnough } from "./publication.js";
+import type { SaveOptions } from "./repository-interface.js";
+import {quarantineStatements} from "./fixture-quarantine.js";
+import { createClient, type Client } from "@libsql/client";
+import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { InvestigationRepository } from "./repository-interface.js";
 import type { Investigation, CompanyRow, VerificationLog, InvestigationRun } from "../../types/index.js";
@@ -38,30 +39,16 @@ export class TursoAdapter implements InvestigationRepository {
       // Ignored if remote environment handles PRAGMAs differently
     }
 
-    // Migration: If legacy facts table lacks run_id, drop legacy un-scoped tables and re-create
-    try {
-      const factTableInfo = await this.client.execute("PRAGMA table_info(facts)");
-      const hasFactRunId = factTableInfo.rows.some((col: any) => col.name === "run_id");
-      if (factTableInfo.rows.length > 0 && !hasFactRunId) {
-        await this.client.executeMultiple(`
-          DROP TABLE IF EXISTS findings;
-          DROP TABLE IF EXISTS claim_checks;
-          DROP TABLE IF EXISTS calculations;
-          DROP TABLE IF EXISTS facts;
-          DELETE FROM investigation_runs WHERE run_type = 'seed';
-        `);
-      }
+    const factTableInfo = await this.client.execute("PRAGMA table_info(facts)");
+    const hasFactRunId = factTableInfo.rows.some((col: any) => col.name === "run_id");
+    if (factTableInfo.rows.length > 0 && !hasFactRunId) {
+      throw new Error("Legacy database requires a backed-up migration before opening.");
+    }
 
-      const debateInfo = await this.client.execute("PRAGMA table_info(debates)");
-      const hasDebateId = debateInfo.rows.some((col: any) => col.name === "debate_id");
-      if (debateInfo.rows.length > 0 && !hasDebateId) {
-        await this.client.executeMultiple(`
-          DROP TABLE IF EXISTS debates;
-          DROP TABLE IF EXISTS verification_log;
-        `);
-      }
-    } catch {
-      // Tables do not exist yet
+    const debateInfo = await this.client.execute("PRAGMA table_info(debates)");
+    const hasDebateId = debateInfo.rows.some((col: any) => col.name === "debate_id");
+    if (debateInfo.rows.length > 0 && !hasDebateId) {
+      throw new Error("Legacy database requires a backed-up migration before opening.");
     }
 
     // DDL: Create tables and indexes preserving exact relational schema
@@ -236,24 +223,12 @@ export class TursoAdapter implements InvestigationRepository {
       // Column or index already exists
     }
 
-    // Deterministic provenance enforcement:
-    // Ensure all authoritative baseline records from nvda_baseline_verification_logs.json have source_type = 'production'
-    try {
-      const baselinePath = resolve(process.cwd(), "data", "curated", "nvda_baseline_verification_logs.json");
-      if (existsSync(baselinePath)) {
-        const baselineContent = readFileSync(baselinePath, "utf8");
-        const baselineRows = JSON.parse(baselineContent);
-        if (Array.isArray(baselineRows) && baselineRows.length > 0) {
-          const updates: InStatement[] = baselineRows.map((r: any) => ({
-            sql: "UPDATE verification_log SET source_type = 'production' WHERE verification_id = ?",
-            args: [r.id],
-          }));
-          await this.client.batch(updates, "write");
-        }
-      }
-    } catch {
-      // Ignore if file not found in test runner
-    }
+    const columns = await this.client.execute("PRAGMA table_info(facts)");
+    if (!columns.rows.some(c=>c.name==="provenance_json")) await this.client.execute("ALTER TABLE facts ADD COLUMN provenance_json TEXT");
+    const runs = await this.client.execute("PRAGMA table_info(investigation_runs)");
+    if (!runs.rows.some(c => c.name === "screening_json"))
+      await this.client.execute("ALTER TABLE investigation_runs ADD COLUMN screening_json TEXT");
+    await this.client.batch([...quarantineStatements, ...migrations],"write");
   }
 
   async getCompany(ticker: string): Promise<CompanyRow | null> {
@@ -293,13 +268,7 @@ export class TursoAdapter implements InvestigationRepository {
         args: [factId],
       });
       r = res.rows[0];
-      if (!r) {
-        const fallback = await this.client.execute({
-          sql: "SELECT * FROM facts WHERE fact_id = ? ORDER BY rowid DESC LIMIT 1",
-          args: [factId],
-        });
-        r = fallback.rows[0];
-      }
+
     }
     if (!r) return null;
 
@@ -324,6 +293,7 @@ export class TursoAdapter implements InvestigationRepository {
       accountingDefinition: r.accounting_def ? String(r.accounting_def) : undefined,
       accessionNumber: r.accession_number ? String(r.accession_number) : undefined,
       filingDate: r.filing_date ? String(r.filing_date) : undefined,
+      provenance: r.provenance_json ? JSON.parse(String(r.provenance_json)) : undefined,
       sourcePage: r.source_page ? String(r.source_page) : undefined,
       reportedValue: r.reported_value !== null && r.reported_value !== undefined ? Number(r.reported_value) : (r.value !== null && r.value !== undefined ? Number(r.value) : null),
       normalizedValue: r.normalized_value !== null && r.normalized_value !== undefined ? Number(r.normalized_value) : (r.value !== null && r.value !== undefined ? Number(r.value) : null),
@@ -349,13 +319,7 @@ export class TursoAdapter implements InvestigationRepository {
         args: [calcId],
       });
       r = res.rows[0];
-      if (!r) {
-        const fallback = await this.client.execute({
-          sql: "SELECT * FROM calculations WHERE calc_id = ? ORDER BY rowid DESC LIMIT 1",
-          args: [calcId],
-        });
-        r = fallback.rows[0];
-      }
+
     }
     if (!r) return null;
 
@@ -430,7 +394,7 @@ export class TursoAdapter implements InvestigationRepository {
 
   async getVerificationLogs(ticker?: string, sourceType?: "production" | "adversarial", runId?: string): Promise<VerificationLog[]> {
     let sql = "SELECT * FROM verification_log";
-    const conditions: string[] = [];
+    const conditions: string[] = ["NOT EXISTS (SELECT 1 FROM demo_verification_backup b WHERE b.verification_id=verification_log.verification_id AND b.run_id=verification_log.run_id AND b.company_ticker=verification_log.company_ticker)"];
     const params: any[] = [];
 
     if (ticker) {
@@ -473,286 +437,45 @@ export class TursoAdapter implements InvestigationRepository {
     const company = await this.getCompany(ticker);
     if (!company) return true;
     if (!company.isLiveMode) return false;
-    if (!company.lastFetchedAt) return true;
-    const lastFetch = new Date(company.lastFetchedAt).getTime();
-    const ttlMs = ttlDays * 24 * 60 * 60 * 1000;
-    return Date.now() - lastFetch > ttlMs;
+    return !freshEnough(company.lastFetchedAt, ttlDays);
   }
 
-  async saveInvestigation(investigation: Investigation, options?: { isSeed?: boolean; runId?: string }): Promise<void> {
-    const ticker = investigation.company.toUpperCase();
-    const nowIso = new Date().toISOString();
-    const isSeed = options?.isSeed ?? false;
-    const runType = isSeed ? "seed" : "live";
-    const runId = options?.runId || (isSeed ? `run-${ticker.toLowerCase()}-seed` : `run-${randomUUID()}`);
-    investigation.runId = runId;
-    const lastFetchedAt = investigation.isLiveMode ? nowIso : ((investigation as any).lastFetchedAt || null);
+  async publishedReport(ticker: string, cik: string, runId: string): Promise<Investigation | null> {
+    const row = (await this.client.execute({sql:PUBLISHED_SQL, args:[ticker.toUpperCase(),cik,runId]})).rows[0];
+    return row ? JSON.parse(String(row.report_json)) as Investigation : null;
+  }
 
-    // True idempotent seeding: If seed run already exists for this company, do not duplicate or destroy history
-    if (isSeed) {
-      const existingSeedRun = await this.client.execute({
-        sql: "SELECT run_id FROM investigation_runs WHERE company_ticker = ? AND run_type = 'seed'",
-        args: [ticker],
-      });
-      if (existingSeedRun.rows[0]) {
-        const hasDebate = await this.client.execute({
-          sql: "SELECT debate_id FROM debates WHERE run_id = ?",
-          args: [String(existingSeedRun.rows[0].run_id)],
-        });
-        if (hasDebate.rows[0]) {
-          return;
-        }
-      }
-    }
+  async currentRunId(ticker: string): Promise<string | null> {
+    const {rows} = await this.client.execute({sql:CURRENT_SQL,args:[ticker.toUpperCase()]});
+    return rows.length ? String(rows[0].run_id) : null;
+  }
 
-    // Compile atomic write batch to execute in a single round-trip transaction
-    const batchStatements: InStatement[] = [];
+  async listVersions(ticker: string, cik: string) {
+    const {rows} = await this.client.execute({sql:VERSIONS_SQL,args:[ticker.toUpperCase(), cik]});
+    return versionList(rows);
+  }
 
-    // Ensure foreign key enforcement is active in this transaction batch
-    batchStatements.push("PRAGMA foreign_keys = ON;");
-
-    // 1. Upsert Company
-    batchStatements.push({
-      sql: `
-        INSERT INTO companies (ticker, cik, display_name, is_live_mode, last_fetched_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(ticker) DO UPDATE SET
-          cik = excluded.cik,
-          display_name = excluded.display_name,
-          is_live_mode = excluded.is_live_mode,
-          last_fetched_at = CASE WHEN excluded.is_live_mode = 1 THEN excluded.last_fetched_at ELSE companies.last_fetched_at END,
-          updated_at = excluded.updated_at
-      `,
-      args: [ticker, investigation.cik, investigation.displayName, investigation.isLiveMode ? 1 : 0, lastFetchedAt, nowIso],
-    });
-
-    // 2. Mark previous runs for this company as is_current = 0
-    batchStatements.push({
-      sql: "UPDATE investigation_runs SET is_current = 0 WHERE company_ticker = ?",
-      args: [ticker],
-    });
-
-    // 3. Upsert investigation run into immutable history
-    batchStatements.push({
-      sql: `
-        INSERT INTO investigation_runs (run_id, company_ticker, run_timestamp, is_live_mode, is_current, run_type)
-        VALUES (?, ?, ?, ?, 1, ?)
-        ON CONFLICT(run_id) DO UPDATE SET
-          is_current = 1,
-          run_timestamp = excluded.run_timestamp
-      `,
-      args: [runId, ticker, nowIso, investigation.isLiveMode ? 1 : 0, runType],
-    });
-
-    // 4. Save Facts with run_id (composite key: run_id, fact_id)
-    for (const fact of investigation.facts) {
-      fact.runId = runId;
-      batchStatements.push({
-        sql: `
-          INSERT INTO facts (fact_id, run_id, company_ticker, metric, period_label, period_end_date, period_kind, value, unit, source, source_url, statement, line_item, accounting_def, accession_number, filing_date, source_page, reported_value, normalized_value, currency, type, availability)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(run_id, fact_id) DO UPDATE SET
-            value = excluded.value,
-            unit = excluded.unit,
-            source = excluded.source,
-            source_url = excluded.source_url,
-            statement = excluded.statement,
-            line_item = excluded.line_item,
-            accounting_def = excluded.accounting_def,
-            accession_number = excluded.accession_number,
-            filing_date = excluded.filing_date,
-            source_page = excluded.source_page,
-            reported_value = excluded.reported_value,
-            normalized_value = excluded.normalized_value,
-            currency = excluded.currency,
-            availability = excluded.availability
-        `,
-        args: [
-          fact.factId,
-          runId,
-          ticker,
-          fact.metric,
-          fact.period.label,
-          fact.period.endDate || null,
-          fact.period.kind,
-          fact.value,
-          fact.unit || null,
-          fact.source,
-          fact.sourceUrl || null,
-          fact.statement || null,
-          fact.lineItem || null,
-          fact.accountingDefinition || null,
-          fact.accessionNumber || null,
-          fact.filingDate || null,
-          fact.sourcePage || null,
-          (fact as any).reportedValue ?? fact.value,
-          fact.normalizedValue ?? fact.value,
-          fact.unit === "INR" ? "INR" : "USD",
-          fact.type,
-          fact.availability,
-        ],
-      });
-    }
-
-    // 5. Save Calculations with run_id (composite key: run_id, calc_id)
-    for (const calc of investigation.calculations) {
-      calc.runId = runId;
-      let signFlipLabel: string | null = null;
-      if (calc.formula.startsWith("sign_flip")) {
-        const match = calc.formula.match(/^sign_flip \(([^)]+)\)/);
-        signFlipLabel = match ? match[1] : "sign_flip";
-      }
-      batchStatements.push({
-        sql: `
-          INSERT INTO calculations (calc_id, run_id, company_ticker, metric, period_label, period_end_date, period_kind, formula, input_fact_ids, value, sign_flip_label, unit, type)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(run_id, calc_id) DO UPDATE SET
-            formula = excluded.formula,
-            input_fact_ids = excluded.input_fact_ids,
-            value = excluded.value,
-            sign_flip_label = excluded.sign_flip_label,
-            unit = excluded.unit
-        `,
-        args: [
-          calc.calcId,
-          runId,
-          ticker,
-          calc.metric,
-          calc.period.label,
-          calc.period.endDate,
-          calc.period.kind,
-          calc.formula,
-          JSON.stringify(calc.inputFactIds),
-          calc.value,
-          signFlipLabel,
-          calc.unit,
-          calc.type,
-        ],
-      });
-    }
-
-    // 6. Save Claim Checks with run_id (composite key: run_id, claim_id)
-    for (const claim of investigation.claimChecks || []) {
-      claim.runId = runId;
-      batchStatements.push({
-        sql: `
-          INSERT INTO claim_checks (claim_id, run_id, company_ticker, quote, source, source_url, date, topic, guidance_vs_actual, assessment, type)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(run_id, claim_id) DO UPDATE SET
-            quote = excluded.quote,
-            source = excluded.source,
-            source_url = excluded.source_url,
-            date = excluded.date,
-            topic = excluded.topic,
-            guidance_vs_actual = excluded.guidance_vs_actual,
-            assessment = excluded.assessment
-        `,
-        args: [
-          claim.claimId,
-          runId,
-          ticker,
-          claim.quote,
-          claim.source,
-          claim.sourceUrl || null,
-          claim.date || null,
-          claim.topic || null,
-          JSON.stringify(claim.guidanceVsActual),
-          claim.assessment,
-          claim.type,
-        ],
-      });
-    }
-
-    // 7. Save Findings with run_id (composite key: run_id, finding_id)
-    for (const finding of investigation.findings || []) {
-      finding.runId = runId;
-      batchStatements.push({
-        sql: `
-          INSERT INTO findings (finding_id, run_id, company_ticker, claim, evidence, observation_id, calculation_refs, evidence_strength, severity, status, category, contradictory_evidence, type)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(run_id, finding_id) DO UPDATE SET
-            claim = excluded.claim,
-            evidence = excluded.evidence,
-            observation_id = excluded.observation_id,
-            calculation_refs = excluded.calculation_refs,
-            evidence_strength = excluded.evidence_strength,
-            severity = excluded.severity,
-            status = excluded.status,
-            category = excluded.category,
-            contradictory_evidence = excluded.contradictory_evidence
-        `,
-        args: [
-          finding.findingId,
-          runId,
-          ticker,
-          finding.claim,
-          JSON.stringify(finding.evidence),
-          finding.observationId || null,
-          JSON.stringify(finding.calculationRefs),
-          finding.evidenceStrength,
-          finding.severity,
-          finding.status,
-          finding.category,
-          finding.contradictoryEvidence || null,
-          finding.type,
-        ],
-      });
-    }
-
-    // 8. Save Debate with run_id (composite key: run_id, debate_id)
-    if (investigation.debate) {
-      investigation.debate.runId = runId;
-      const debateId = isSeed ? `debate-${ticker.toLowerCase()}-seed` : `debate-${runId}`;
-      batchStatements.push({
-        sql: `
-          INSERT INTO debates (debate_id, run_id, company_ticker, investigated_at, bull_case, bear_case, judge_verdict, mode)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(run_id, debate_id) DO UPDATE SET
-            bull_case = excluded.bull_case,
-            bear_case = excluded.bear_case,
-            judge_verdict = excluded.judge_verdict,
-            mode = excluded.mode
-        `,
-        args: [
-          debateId,
-          runId,
-          ticker,
-          nowIso,
-          JSON.stringify(investigation.debate.bullCase),
-          JSON.stringify(investigation.debate.bearCase),
-          JSON.stringify(investigation.debate.judgeVerdict),
-          investigation.debate.mode || "deterministic_fallback",
-        ],
-      });
-    }
-
-    // Execute atomic batch transaction
+  async saveInvestigation(investigation: Investigation, options: SaveOptions = {}): Promise<void> {
+    const {batchStatements, report} = preparePublication(investigation, options);
     await this.client.batch(batchStatements, "write");
+    Object.assign(investigation, report);
   }
 
   async getInvestigation(ticker: string, runId?: string): Promise<Investigation | null> {
     const normalized = ticker.toUpperCase();
+    const targetRunId = runId ?? await this.currentRunId(normalized);
+    if (!targetRunId) return null;
+    const query = `SELECT s.report_json, r.screening_json FROM investigation_runs r
+      LEFT JOIN report_snapshots s ON r.run_id=s.run_id
+      WHERE r.run_id=? AND r.company_ticker=?`;
+    const snapshot = (await this.client.execute({sql:query,args:[targetRunId,normalized]})).rows[0];
+    if (!snapshot) return null;
+    if (snapshot.report_json) return JSON.parse(String(snapshot.report_json)) as Investigation;
+
+    // Legacy rows predate snapshots. Keep them accessible to internal tools only.
     const company = await this.getCompany(normalized);
     if (!company) return null;
-
-    let targetRunId = runId;
-    if (!targetRunId) {
-      const activeRun = await this.client.execute({
-        sql: "SELECT run_id FROM investigation_runs WHERE company_ticker = ? AND is_current = 1 ORDER BY run_timestamp DESC LIMIT 1",
-        args: [normalized],
-      });
-      if (activeRun.rows[0]) {
-        targetRunId = String(activeRun.rows[0].run_id);
-      } else {
-        const latestRun = await this.client.execute({
-          sql: "SELECT run_id FROM investigation_runs WHERE company_ticker = ? ORDER BY run_timestamp DESC LIMIT 1",
-          args: [normalized],
-        });
-        if (latestRun.rows[0]) targetRunId = String(latestRun.rows[0].run_id);
-      }
-    }
-
-    if (!targetRunId) return null;
+    const screening = JSON.parse(String(snapshot.screening_json ?? "null")) ?? undefined;
 
     // Load Facts filtered by run_id
     const factRowsRes = await this.client.execute({
@@ -781,6 +504,7 @@ export class TursoAdapter implements InvestigationRepository {
         accountingDefinition: r.accounting_def ? String(r.accounting_def) : undefined,
         accessionNumber: r.accession_number ? String(r.accession_number) : undefined,
         filingDate: r.filing_date ? String(r.filing_date) : undefined,
+        provenance: r.provenance_json ? JSON.parse(String(r.provenance_json)) : undefined,
         sourcePage: r.source_page ? String(r.source_page) : undefined,
         reportedValue: r.reported_value !== null && r.reported_value !== undefined ? Number(r.reported_value) : (r.value !== null && r.value !== undefined ? Number(r.value) : null),
         normalizedValue: r.normalized_value !== null && r.normalized_value !== undefined ? Number(r.normalized_value) : (r.value !== null && r.value !== undefined ? Number(r.value) : null),
@@ -856,72 +580,15 @@ export class TursoAdapter implements InvestigationRepository {
     );
 
     // Load Latest Debate for this run
-    let debate = await this.getLatestDebate(normalized, targetRunId);
-
-    // Derive anomalies
-    const { detectAnomalies } = await import("../../domain/findings.js");
-    const anomalies = detectAnomalies(normalized, calculations);
-
-    if (!debate) {
-      const { generateLiveDebate } = await import("../llm/live-debate.js");
-      debate = {
-        ...generateLiveDebate(
-          company.ticker,
-          company.displayName,
-          calculations,
-          findings,
-          facts
-        ),
-        mode: "deterministic_fallback",
-        runId: targetRunId,
-      };
-      const debateId = `debate-${targetRunId}`;
-      try {
-        await this.client.execute({
-          sql: `
-            INSERT INTO debates (debate_id, run_id, company_ticker, investigated_at, bull_case, bear_case, judge_verdict, mode)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(run_id, debate_id) DO UPDATE SET
-              bull_case = excluded.bull_case,
-              bear_case = excluded.bear_case,
-              judge_verdict = excluded.judge_verdict,
-              mode = excluded.mode
-          `,
-          args: [
-            debateId,
-            targetRunId,
-            company.ticker,
-            new Date().toISOString(),
-            JSON.stringify(debate.bullCase),
-            JSON.stringify(debate.bearCase),
-            JSON.stringify(debate.judgeVerdict),
-            debate.mode || null,
-          ],
-        });
-      } catch {
-        // Non-fatal
-      }
-    } else if (debate.mode !== "ai_grounded" || !debate.judgeVerdict.bullScore || !debate.bullCase.factors) {
-      const { calculateFundamentalScores } = await import("../../domain/fundamental-scorer.js");
-      const scores = calculateFundamentalScores(calculations, findings, facts);
-      debate.bullCase.overallStrength = scores.bullScore;
-      debate.bullCase.factors = scores.bullFactors;
-      debate.bearCase.overallStrength = scores.bearScore;
-      debate.bearCase.factors = scores.bearFactors;
-      debate.judgeVerdict.bullScore = scores.bullScore;
-      debate.judgeVerdict.bearScore = scores.bearScore;
-      debate.judgeVerdict.bullFactors = scores.bullFactors;
-      debate.judgeVerdict.bearFactors = scores.bearFactors;
-      if (!debate.judgeVerdict.evidenceQuality) {
-        debate.judgeVerdict.evidenceQuality = scores.evidenceQuality;
-      }
-    }
+    const debate = await this.getLatestDebate(normalized, targetRunId);
+    const anomalies: Investigation["anomalies"] = [];
 
     return {
       company: company.ticker,
       displayName: company.displayName,
       cik: company.cik,
       runId: targetRunId,
+      screening,
       facts,
       claimChecks,
       findings,
@@ -943,7 +610,7 @@ export class TursoAdapter implements InvestigationRepository {
     }
     if (!row) {
       const res = await this.client.execute({
-        sql: "SELECT * FROM debates WHERE company_ticker = ? ORDER BY investigated_at DESC LIMIT 1",
+        sql: "SELECT * FROM debates WHERE company_ticker = ? AND run_id IN (SELECT run_id FROM investigation_runs WHERE is_current=1) LIMIT 1",
         args: [ticker.toUpperCase()],
       });
       row = res.rows[0];
@@ -979,7 +646,7 @@ export class TursoAdapter implements InvestigationRepository {
 
   async getInvestigationRuns(ticker: string): Promise<InvestigationRun[]> {
     const res = await this.client.execute({
-      sql: "SELECT * FROM investigation_runs WHERE company_ticker = ? ORDER BY run_timestamp DESC",
+      sql: "SELECT * FROM investigation_runs WHERE company_ticker = ? ORDER BY run_timestamp DESC, rowid DESC",
       args: [ticker.toUpperCase()],
     });
 
@@ -996,88 +663,10 @@ export class TursoAdapter implements InvestigationRepository {
   }
 
   async seedCuratedData(): Promise<void> {
-    const curatedDir = resolve(process.cwd(), "data", "curated");
-    const { buildCoreCalculations } = await import("../../domain/calculations.js");
-    const { detectAnomalies } = await import("../../domain/findings.js");
-    const { calculateFundamentalScores } = await import("../../domain/fundamental-scorer.js");
-
-    // Dynamic discovery of curated files without hardcoding
-    let files: string[] = [];
-    try {
-      files = await readdir(curatedDir);
-    } catch {
-      return;
-    }
-
-    for (const file of files) {
-      if (!file.endsWith(".json") || file.includes("verification_logs")) continue;
-      try {
-        const path = join(curatedDir, file);
-        const content = await readFile(path, "utf8");
-        const parsed = JSON.parse(content);
-
-        // Only seed complete curated investigation benchmarks (containing debate and facts)
-        if (!parsed.company || !parsed.debate || !Array.isArray(parsed.facts)) {
-          continue;
-        }
-
-        const periods: Period[] = [...new Map(parsed.facts.map((fact: any) => [fact.period.label, fact.period])).values()]
-          .sort((left: any, right: any) => right.endDate.localeCompare(left.endDate)) as Period[];
-
-        const calculations = buildCoreCalculations(parsed.company, parsed.facts, periods[0], periods[1]);
-        const anomalies = detectAnomalies(parsed.company, calculations);
-
-        const investigation: Investigation = {
-          ...parsed,
-          calculations,
-          anomalies,
-          isLiveMode: false,
-        };
-
-        if (investigation.debate) {
-          const scores = calculateFundamentalScores(calculations, parsed.findings || [], parsed.facts || []);
-          investigation.debate.bullCase.overallStrength = scores.bullScore;
-          investigation.debate.bullCase.factors = scores.bullFactors;
-          investigation.debate.bearCase.overallStrength = scores.bearScore;
-          investigation.debate.bearCase.factors = scores.bearFactors;
-          investigation.debate.judgeVerdict.bullScore = scores.bullScore;
-          investigation.debate.judgeVerdict.bearScore = scores.bearScore;
-          investigation.debate.judgeVerdict.bullFactors = scores.bullFactors;
-          investigation.debate.judgeVerdict.bearFactors = scores.bearFactors;
-          investigation.debate.judgeVerdict.evidenceQuality = scores.evidenceQuality;
-        }
-
-        await this.saveInvestigation(investigation, { isSeed: true });
-      } catch (err) {
-        console.warn(`Failed to seed curated company from ${file}:`, err instanceof Error ? err.message : err);
-      }
-    }
-
-    // Seed authoritative baseline verification logs for NVDA if none exist
-    try {
-      const existingNvdaLogs = await this.client.execute(
-        "SELECT count(*) as count FROM verification_log WHERE company_ticker = 'NVDA' AND source_type = 'production'"
-      );
-      const countVal = existingNvdaLogs.rows[0] ? Number(existingNvdaLogs.rows[0].count) : 0;
-      if (countVal === 0) {
-        const baselinePath = join(curatedDir, "nvda_baseline_verification_logs.json");
-        if (existsSync(baselinePath)) {
-          const baselineContent = await readFile(baselinePath, "utf8");
-          const baselineRows = JSON.parse(baselineContent);
-          if (Array.isArray(baselineRows) && baselineRows.length > 0) {
-            const insertStatements: InStatement[] = baselineRows.map((r: any) => ({
-              sql: `
-                INSERT OR REPLACE INTO verification_log (verification_id, run_id, company_ticker, claim_text, ref_id, result, detail, source_type, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-              `,
-              args: [r.id, "run-nvda-seed", r.companyTicker, r.claimText, r.refId, r.result, r.detail, r.sourceType || "production", r.createdAt],
-            }));
-            await this.client.batch(insertStatements, "write");
-          }
-        }
-      }
-    } catch (err) {
-      console.warn("Failed to seed baseline verification logs:", err instanceof Error ? err.message : err);
+    const { runFullPipeline } = await import("../../application/investigation-service.js");
+    for (const ticker of ["NVDA","AAPL"]) {
+      if (await this.getCompany(ticker)) continue;
+      await this.saveInvestigation(await runFullPipeline(ticker),{isSeed:true,runId:"filing-v4-"+ticker,expectedCurrent:null,publish:true});
     }
   }
 

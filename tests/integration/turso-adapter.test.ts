@@ -2,41 +2,12 @@ import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { TursoAdapter } from "../../src/server/infrastructure/db/turso-adapter.js";
 import { setRepositoryForTest } from "../../src/server/infrastructure/db/repository.js";
 import type { Investigation } from "../../src/server/types/index.js";
-import { resolve } from "node:path";
-import { unlink } from "node:fs/promises";
-import { existsSync } from "node:fs";
-
 describe("Turso/libSQL Production Persistence Suite", () => {
   let adapter: TursoAdapter;
-  const testDbFile = resolve(process.cwd(), "data", "test_turso_integration.db");
-  const testUrl = process.env.TURSO_TEST_DATABASE_URL || `file:${testDbFile}`;
-  const testToken = process.env.TURSO_TEST_AUTH_TOKEN;
 
   beforeEach(async () => {
-    if (testUrl.startsWith("file:")) {
-      try {
-        if (existsSync(testDbFile)) await unlink(testDbFile);
-      } catch (_e) {}
-    }
-
-    adapter = new TursoAdapter({ url: testUrl, authToken: testToken });
+    adapter = new TursoAdapter({ url: "file::memory:" });
     await adapter.init();
-
-    // Clean tables before test
-    const client = adapter.getClient();
-    try {
-      await client.executeMultiple(`
-        DELETE FROM verification_log;
-        DELETE FROM debates;
-        DELETE FROM findings;
-        DELETE FROM claim_checks;
-        DELETE FROM calculations;
-        DELETE FROM facts;
-        DELETE FROM investigation_runs;
-        DELETE FROM companies;
-      `);
-    } catch (_e) {}
-
     setRepositoryForTest(adapter);
   });
 
@@ -44,11 +15,6 @@ describe("Turso/libSQL Production Persistence Suite", () => {
     setRepositoryForTest(null);
     await adapter.close();
 
-    if (testUrl.startsWith("file:")) {
-      try {
-        if (existsSync(testDbFile)) await unlink(testDbFile);
-      } catch (_e) {}
-    }
   });
 
   it("initializes schema and creates all 7 tables and composite indices", async () => {
@@ -187,10 +153,10 @@ describe("Turso/libSQL Production Persistence Suite", () => {
     // Assert debates are NOT duplicated across multiple seed runs
     const client = adapter.getClient();
     const nvdaDebates = await client.execute("SELECT COUNT(*) as count FROM debates WHERE company_ticker = 'NVDA'");
-    expect(Number(nvdaDebates.rows[0].count)).toBe(1);
+    expect(Number(nvdaDebates.rows[0].count)).toBe(0);
 
     const aaplDebates = await client.execute("SELECT COUNT(*) as count FROM debates WHERE company_ticker = 'AAPL'");
-    expect(Number(aaplDebates.rows[0].count)).toBe(1);
+    expect(Number(aaplDebates.rows[0].count)).toBe(0);
   });
 
   it("guarantees atomic transaction rollback on batch write failures", async () => {

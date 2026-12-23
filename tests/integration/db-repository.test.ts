@@ -7,7 +7,18 @@ import * as orchestrator from "../../src/server/infrastructure/llm/orchestrator.
 import { resolve } from "node:path";
 import { unlink } from "node:fs/promises";
 
-describe("Phase 2 — Relational Database Repository Suite", () => {
+// Network availability must not affect cache or concurrency assertions.
+function mockAnnualFetch() {
+  return vi.spyOn(liveEdgar,"fetchLiveCompanyFacts").mockImplementation(async (cik,ticker) => {
+    const rows = [2024,2025].map(fy=>({
+      start:fy+"-01-01",end:fy+"-12-31",filed:(fy+1)+"-02-01",val:fy*100,
+      form:"10-K",fp:"FY",fy,accn:cik+"-25-000001"
+    }));
+    return liveEdgar.normalizeEdgar({cik,facts:{"us-gaap":{Revenues:{units:{USD:rows}}}}},cik,ticker);
+  });
+}
+
+describe("Relational Database Repository Suite", () => {
   let adapter: SqliteAdapter;
   const testDbPath = resolve(process.cwd(), "data", "test_finvestigate.db");
 
@@ -55,10 +66,10 @@ describe("Phase 2 — Relational Database Repository Suite", () => {
 
     // Assert debates are NOT duplicated across multiple seed runs
     const nvdaDebates = (adapter as any).db.prepare("SELECT COUNT(*) as count FROM debates WHERE company_ticker = 'NVDA'").get();
-    expect(nvdaDebates.count).toBe(1);
+    expect(nvdaDebates.count).toBe(0);
 
     const aaplDebates = (adapter as any).db.prepare("SELECT COUNT(*) as count FROM debates WHERE company_ticker = 'AAPL'").get();
-    expect(aaplDebates.count).toBe(1);
+    expect(aaplDebates.count).toBe(0);
   });
 
   it("preserves exact Zod schema shape & null values on save -> load roundtrip", async () => {
@@ -67,10 +78,10 @@ describe("Phase 2 — Relational Database Repository Suite", () => {
 
     expect(nvda).not.toBeNull();
     expect(nvda?.company).toBe("NVDA");
-    expect(nvda?.facts).toHaveLength(10);
-    expect(nvda?.claimChecks).toHaveLength(3);
-    expect(nvda?.findings).toHaveLength(1);
-    expect(nvda?.debate?.judgeVerdict.evidenceQuality).toBe("HIGH");
+    expect(nvda?.facts).toHaveLength(35);
+    expect(nvda?.claimChecks).toHaveLength(0);
+    expect(nvda?.findings).toHaveLength(0);
+    expect(nvda?.debate).toBeUndefined();
 
     // Test sign_flip calculation preservation with null value
     const signFlipCalc = nvda?.calculations.find((c) => c.formula.startsWith("sign_flip"));
@@ -85,6 +96,8 @@ describe("Phase 2 — Relational Database Repository Suite", () => {
     expect(nvda).not.toBeNull();
 
     // Set mode to ai_grounded and save
+    // Exercise legacy debate persistence with an explicit test fixture.
+    nvda!.debate = JSON.parse((await import("node:fs")).readFileSync("data/curated/nvda.json","utf8")).debate;
     nvda!.debate!.mode = "ai_grounded";
     await adapter.saveInvestigation(nvda!);
 
@@ -115,7 +128,7 @@ describe("Phase 2 — Relational Database Repository Suite", () => {
 
   it("locks concurrent investigations for the same ticker to prevent duplicate fetches", async () => {
     await adapter.seedCuratedData();
-    const fetchSpy = vi.spyOn(liveEdgar, "fetchLiveCompanyFacts");
+    const fetchSpy = mockAnnualFetch();
 
     // Launch 3 concurrent loadInvestigation calls for INTC
     const [res1, res2, res3] = await Promise.all([
@@ -134,7 +147,7 @@ describe("Phase 2 — Relational Database Repository Suite", () => {
 
   it("hits DB on second call and does NOT invoke EDGAR fetch within TTL window", async () => {
     await adapter.seedCuratedData();
-    const fetchSpy = vi.spyOn(liveEdgar, "fetchLiveCompanyFacts");
+    const fetchSpy = mockAnnualFetch();
 
     // First load hits seeded DB
     const first = await loadInvestigation("NVDA");
@@ -154,7 +167,7 @@ describe("Phase 2 — Relational Database Repository Suite", () => {
 
   it("triggers refetch when database cache becomes stale beyond TTL", async () => {
     await adapter.seedCuratedData();
-    const fetchSpy = vi.spyOn(liveEdgar, "fetchLiveCompanyFacts");
+    const fetchSpy = mockAnnualFetch();
 
     await loadInvestigation("MSFT");
     expect(fetchSpy).toHaveBeenCalledTimes(1);
