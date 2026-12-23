@@ -1,176 +1,89 @@
 import { randomUUID } from "node:crypto";
 import { CACHE_TTL_DAYS } from "../../shared/constants/index.js";
-import { isVerificationPass } from "../../shared/utils/diligence.js";
 import type { Investigation } from "../types/index.js";
 import { resolveCik } from "../infrastructure/sources/live-cik.js";
 import { getRepository } from "../infrastructure/db/repository.js";
-import { generateLiveDebate } from "../infrastructure/llm/live-debate.js";
-import { calculateFundamentalScores } from "../domain/fundamental-scorer.js";
-import { runForensicSuite } from "../domain/forensic-models.js";
-import {
-  verifyAndFilterDebate,
-  verifyAndFilterFindings,
-  verifyAndFilterClaimChecks,
-} from "../domain/verification.js";
+import { reusable, freshEnough } from "../infrastructure/db/publication.js";
 import { runFullPipeline, type ProgressCallback } from "./investigation-service.js";
 
 export { CACHE_TTL_DAYS, runFullPipeline };
 export type { Investigation, ProgressCallback };
 
-// PROCESS-LOCAL CONCURRENCY LOCK:
-// Single-flight Promise coalescing to deduplicate concurrent same-ticker requests within this process.
-// NOTE: This lock is strictly process-local (single-process concurrency).
-// In a multi-instance or clustered deployment, a distributed locking mechanism (e.g. Redis Redlock)
-// would be required to coalesce across separate processes.
-const inFlightInvestigations = new Map<string, Promise<Investigation>>();
+const inFlight = new Map<string, Promise<Investigation>>();
 
-export async function loadInvestigation(
-  ticker: string,
-  onProgress?: ProgressCallback
-): Promise<Investigation> {
-  let normalizedTicker = ticker.trim().toUpperCase();
-  const cikInfo = await resolveCik(ticker);
-  if (cikInfo) {
-    normalizedTicker = cikInfo.ticker.toUpperCase();
-  }
-
-  const inFlight = inFlightInvestigations.get(normalizedTicker);
-  if (inFlight) {
-    return inFlight;
-  }
-
-  const promise = executeLoadInvestigation(normalizedTicker, onProgress).finally(() => {
-    inFlightInvestigations.delete(normalizedTicker);
-  });
-
-  inFlightInvestigations.set(normalizedTicker, promise);
-  return promise;
+async function identityFor(symbol: string) {
+  const identity = await resolveCik(symbol);
+  if (!identity) throw Error("Choose an exact ticker or listing.");
+  return identity;
 }
 
-async function executeLoadInvestigation(
-  normalizedTicker: string,
-  onProgress?: ProgressCallback
+// Exact saved symbols can be opened without contacting the SEC ticker directory.
+async function savedIdentity(symbol: string) {
+  const ticker = symbol.trim().toUpperCase();
+  return (await (await getRepository()).getCompany(ticker)) ?? await identityFor(symbol);
+}
+
+export async function reportHistory(symbol: string) {
+  const {ticker,cik} = await savedIdentity(symbol);
+  return (await getRepository()).listVersions(ticker, cik);
+}
+
+export async function readVersion(symbol: string, runId: string) {
+  const {ticker,cik} = await savedIdentity(symbol);
+  const report = await (await getRepository()).publishedReport(ticker, cik, runId);
+  if (!report) throw Error("Report version not found.");
+  return report;
+}
+
+export async function loadInvestigation(
+  symbol: string, onProgress?: ProgressCallback, refresh = false
 ): Promise<Investigation> {
+  const identity = await identityFor(symbol);
+  const {ticker,cik} = identity;
+  if (refresh && cik.startsWith("BSE-"))
+    throw Error("Domestic coverage uses fixed annual statements. No live refresh is available.");
+
+  // A regular read can serve the previous version while an explicit refresh runs.
+  const key = JSON.stringify([ticker,cik,refresh]);
+  let pending = inFlight.get(key);
+  if (!pending) {
+    pending = load(identity, refresh, onProgress).finally(() => inFlight.delete(key));
+    inFlight.set(key, pending);
+  }
+  return structuredClone(await pending);
+}
+
+async function load(identity: Awaited<ReturnType<typeof identityFor>>, refresh: boolean,
+                    onProgress?: ProgressCallback): Promise<Investigation> {
+  const {ticker,cik} = identity;
   const repo = await getRepository();
-  const company = await repo.getCompany(normalizedTicker);
-  if (company && !(await repo.isCacheStale(normalizedTicker, CACHE_TTL_DAYS))) {
-    const cached = await repo.getInvestigation(normalizedTicker);
-    if (cached) {
-      if (!cached.debate) {
-        cached.debate = {
-          ...generateLiveDebate(
-            cached.company,
-            cached.displayName,
-            cached.calculations,
-            cached.findings,
-            cached.facts
-          ),
-          mode: "deterministic_fallback",
-        };
-        try {
-          await repo.saveInvestigation(cached, { runId: cached.runId });
-        } catch {
-          // Ignore persistence errors
-        }
-      } else if (
-        cached.debate.mode !== "ai_grounded" ||
-        !cached.debate.judgeVerdict.bullScore ||
-        !cached.debate.bullCase.factors
-      ) {
-        const scores = calculateFundamentalScores(cached.calculations, cached.findings, cached.facts);
-        cached.debate.bullCase.overallStrength = scores.bullScore;
-        cached.debate.bullCase.factors = scores.bullFactors;
-        cached.debate.bearCase.overallStrength = scores.bearScore;
-        cached.debate.bearCase.factors = scores.bearFactors;
-        cached.debate.judgeVerdict.bullScore = scores.bullScore;
-        cached.debate.judgeVerdict.bearScore = scores.bearScore;
-        cached.debate.judgeVerdict.bullFactors = scores.bullFactors;
-        cached.debate.judgeVerdict.bearFactors = scores.bearFactors;
-        if (!cached.debate.judgeVerdict.evidenceQuality) {
-          cached.debate.judgeVerdict.evidenceQuality = scores.evidenceQuality;
-        }
-      }
-
-      if (!cached.forensics && cached.facts && cached.facts.length > 0) {
-        const periods = [...new Map(cached.facts.map((fact) => [fact.period.label, fact.period])).values()]
-          .sort((left, right) => right.endDate.localeCompare(left.endDate));
-        cached.forensics = runForensicSuite(cached.company, cached.facts, periods);
-      }
-
-      if (!cached.verificationStats) {
-        const logs = await repo.getVerificationLogs(normalizedTicker, "production");
-        if (logs.length > 0) {
-          const verified = logs.filter((l) => isVerificationPass(l.result)).length;
-          const rejected = logs.filter((l) => !isVerificationPass(l.result));
-          cached.verificationStats = {
-            totalClaims: logs.length,
-            verifiedClaims: verified,
-            rejectedClaims: rejected.length,
-            rejectedItems: rejected.slice(0, 10).map((l) => ({
-              surface: (l.surface as "finding" | "claim_check" | "debate") || "debate",
-              claimText: l.claimText,
-              reason: l.detail || l.result,
-            })),
-          };
-        }
-      }
-
-      onProgress?.("complete", 100, `Serving verified investigation for ${cached.company} from regulatory cache.`);
-      return cached;
-    }
+  const expectedCurrent = await repo.currentRunId(ticker);
+  const previous = expectedCurrent ? await repo.publishedReport(ticker, cik, expectedCurrent) : null;
+  if (!refresh && reusable(previous, ticker, cik) &&
+      (!previous.isLiveMode || (freshEnough(previous.version!.savedAt, CACHE_TTL_DAYS) &&
+        !(await repo.isCacheStale(ticker, CACHE_TTL_DAYS))))) {
+    onProgress?.("complete",100,"Loaded stored filing data.");
+    return previous;
   }
 
-  // Cache miss or stale: run pipeline, verify claims, and save to DB
-  const fresh = await runFullPipeline(normalizedTicker, onProgress);
-  const runId = fresh.runId || `run-${randomUUID()}`;
-  fresh.runId = runId;
-
-  // 1. Save facts and calculations first under runId so verifier can query DB rows
-  await repo.saveInvestigation(fresh, { runId });
-
-  let totalClaims = 0;
-  let verifiedClaims = 0;
-  let rejectedClaims = 0;
-  const rejectedItems: { surface: "finding" | "claim_check" | "debate"; claimText: string; reason: string }[] = [];
-
-  // 2. Run verification gate across all 3 LLM output surfaces (Findings, Claim Checks, Debate)
-  if (fresh.findings.length > 0) {
-    const res = await verifyAndFilterFindings(fresh.findings, normalizedTicker, repo);
-    fresh.findings = res.findings;
-    totalClaims += res.totalClaims;
-    verifiedClaims += res.verifiedClaims;
-    rejectedClaims += res.rejectedClaims;
-    rejectedItems.push(...res.rejectedItems);
+  // Stage the complete report in memory. No incomplete run is visible to readers.
+  const latest = refresh || previous?.isLiveMode === true;
+  const fresh = await runFullPipeline(ticker, onProgress, identity, latest);
+  if (previous?.version?.periodEnd && latest &&
+      !fresh.facts.some(f => f.period.endDate >= previous.version!.periodEnd!))
+    throw Error("Filing source returned an older annual period.");
+  try {
+    await repo.saveInvestigation(fresh, {
+      runId:"filing-v4-"+randomUUID(), expectedCurrent, publish:true,
+    });
+  } catch (error) {
+    // If another process won the compare-and-swap, use only its compatible report.
+    if (!String(error).includes("UNIQUE constraint failed: investigation_runs.company_ticker")) throw error;
+    const id = await repo.currentRunId(ticker);
+    const winner = id ? await repo.publishedReport(ticker, cik, id) : null;
+    if (!reusable(winner, ticker, cik) || (latest && !winner.isLiveMode)) throw error;
+    return winner;
   }
-
-  if (fresh.claimChecks.length > 0) {
-    const res = await verifyAndFilterClaimChecks(fresh.claimChecks, normalizedTicker, repo);
-    fresh.claimChecks = res.claimChecks;
-    totalClaims += res.totalClaims;
-    verifiedClaims += res.verifiedClaims;
-    rejectedClaims += res.rejectedClaims;
-    rejectedItems.push(...res.rejectedItems);
-  }
-
-  if (fresh.debate) {
-    const res = await verifyAndFilterDebate(fresh.debate, normalizedTicker, repo);
-    fresh.debate = res.debate;
-    totalClaims += res.totalClaims;
-    verifiedClaims += res.verifiedClaims;
-    rejectedClaims += res.rejectedClaims;
-    rejectedItems.push(...res.rejectedItems);
-  }
-
-  fresh.verificationStats = {
-    totalClaims,
-    verifiedClaims,
-    rejectedClaims,
-    rejectedItems,
-  };
-
-  // 3. Save final verified state under the exact same runId
-  await repo.saveInvestigation(fresh, { runId });
-
-  onProgress?.("complete", 100, `Investigation verified and persisted for ${fresh.company}.`);
+  onProgress?.("complete",100,"Annual figures saved.");
   return fresh;
 }
