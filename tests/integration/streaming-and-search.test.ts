@@ -24,7 +24,7 @@ describe("Streaming SSE & Universal Search API", () => {
       const results = await searchCompanies("");
       expect(results.length).toBeGreaterThan(0);
       expect(results.some((r) => r.ticker === "NVDA")).toBe(true);
-      expect(results.some((r) => r.ticker === "RELIANCE")).toBe(true);
+      expect(results.some((r) => r.ticker === "TCS")).toBe(true);
     });
 
     it("searches Indian equities with instant typeahead match", async () => {

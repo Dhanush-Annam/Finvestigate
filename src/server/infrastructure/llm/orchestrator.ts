@@ -1,151 +1,65 @@
-import type { Debate, DebateArgumentSchema } from "../../../shared/types/index.js";
+import type { Debate } from "../../../shared/types/index.js";
+import { pointFor } from "../../../shared/assertions.js";
 import type { Investigation } from "../../types/index.js";
+import { checkModelOutput } from "../../domain/assertions.js";
 import { generateLiveDebate } from "./live-debate.js";
-import { runBearAgent } from "./bear-agent.js";
-import { runBullAgent } from "./bull-agent.js";
-import { computeDeterministicStrength } from "./deterministic-scorer.js";
-import { buildEvidencePack } from "./evidence-pack.js";
-import { runJudgeAgent } from "./judge-agent.js";
-import { getLLMApiKey } from "./provider.js";
-import type { EvidenceRegistry } from "./types.js";
-import { z } from "zod";
+import { requestJSON, selectedProvider, type Provider } from "./provider.js";
 
-type DebateArgument = z.infer<typeof DebateArgumentSchema>;
+const samplePoint = (year:number, value:number) => ({
+  refId:"EXAMPLE-REV-FY"+year,type:"FACT",metric:"revenue",
+  period:{label:"FY"+year,endDate:year+"-12-31",kind:"annual"},unit:"USD",value,
+});
+export const comparisonExample = "Example of ONE comparison object (shape only, replace all sample data): " +
+  JSON.stringify({company:"EXAMPLE",runId:"example",current:samplePoint(2024,100),
+    comparison:{prior:samplePoint(2023,120),direction:"decreased"}}) +
+  ". Keep current at the top level, prior and direction inside comparison. Only use the keys shown.";
+export const instruction = [
+  "Select up to eight useful financial statements from the supplied company report.",
+  "Return JSON only, shaped as {claims:[{company,runId,current}]} with no prose.",
+  "Copy current exactly from points, including all period fields and the unrounded number.",
+  "For a year-over-year comparison add comparison:{prior,direction} to that claim.",
+  "Use two consecutive FACT points of the same measure. Copy prior exactly.",
+  "Direction must be increased, decreased or unchanged. Do not repeat claims.",
+  "If evidence is insufficient return an empty claims array.",
+  comparisonExample,
+].join(" ");
 
-function mapRefsToEvidenceItems(
-  refIds: string[],
-  registry: EvidenceRegistry
-): { metric: string; value: string; reference: string }[] {
-  const items: { metric: string; value: string; reference: string }[] = [];
-
-  for (const refId of refIds) {
-    const entry = registry[refId];
-    if (!entry) continue;
-
-    let valStr = entry.value !== null && entry.value !== undefined ? String(entry.value) : "N/A";
-    if (typeof entry.value === "number") {
-      if (entry.unit === "PERCENT") valStr = `${(entry.value * 100).toFixed(1)}%`;
-      else if (entry.unit === "USD") valStr = `$${(entry.value / 1_000_000_000).toFixed(1)}B`;
+// Optional and separate from report acquisition. An unavailable or rejected
+// model response never becomes a successful deterministic result.
+export async function generateVerifiedBrief(
+  report: Investigation,
+  request: Provider | ((system:string, input:string) => Promise<unknown>) | undefined = selectedProvider(),
+) {
+  const snapshot = structuredClone(report);
+  const {company,runId,version} = snapshot;
+  if (!runId || runId !== version?.runId)
+    return {pass:false as const, code:"version", reason:"Open a saved report first."};
+  if (!request)
+    return {pass:false as const, code:"disabled", reason:"No model configured."};
+  const points = [...snapshot.facts,...snapshot.calculations]
+    .filter(r => r.value !== null && (r.type === "CALCULATION" || r.availability === "reported"))
+    .map(pointFor);
+  try {
+    const input = JSON.stringify({company,runId,points});
+    if (typeof request === "string") {
+      const {data,stats,error} = await requestJSON(request,instruction,input);
+      if (error) return {pass:false as const,code:error,reason:"No usable model response.",stats};
+      return {...checkModelOutput(snapshot,data),stats};
     }
-
-    items.push({
-      metric: entry.metric || "Evidence",
-      value: valStr,
-      reference: refId,
-    });
+    const output = await request(instruction,input);
+    if (output != null) return checkModelOutput(snapshot,output);
+  } catch {
+    // Keep provider errors and credentials out of the response.
   }
-
-  return items;
+  return {pass:false as const, code:"provider", reason:"The model returned no usable response."};
 }
 
+// Legacy callers expect a Debate. Free-form arguments and verdicts cannot
+// satisfy the assertion contract and must never receive an AI verification label.
 export async function generateConstrainedAIDebate(
   investigation: Investigation,
-  onStageChange?: (stage: "bull" | "bear" | "judge", message: string) => void
+  _onStageChange?: (stage: "bull" | "bear" | "judge", message: string) => void
 ): Promise<Debate> {
-  const fallbackDebate = () => {
-    const fallback = generateLiveDebate(
-      investigation.company,
-      investigation.displayName,
-      investigation.calculations,
-      investigation.findings,
-      investigation.facts
-    );
-    return {
-      ...fallback,
-      mode: "deterministic_fallback" as const,
-    };
-  };
-
-  const apiKey = getLLMApiKey();
-  if (!apiKey) {
-    console.log("[AI Debate Orchestrator] API key not configured. Using deterministic fallback debate.");
-    return fallbackDebate();
-  }
-
-  try {
-    const evidencePack = buildEvidencePack(investigation);
-
-    // Step 1: Bull Agent
-    onStageChange?.("bull", "Generating grounded Bull thesis...");
-    const bullOutput = await runBullAgent(evidencePack);
-    if (!bullOutput) {
-      console.warn("[AI Debate Orchestrator] Bull agent failed or produced ungrounded output. Falling back.");
-      return fallbackDebate();
-    }
-
-    // Step 2: Bear Agent
-    onStageChange?.("bear", "Synthesizing Bear counter-rebuttal...");
-    const bearOutput = await runBearAgent(evidencePack, bullOutput);
-    if (!bearOutput) {
-      console.warn("[AI Debate Orchestrator] Bear agent failed or produced ungrounded output. Falling back.");
-      return fallbackDebate();
-    }
-
-    // Step 3: Judge Agent
-    onStageChange?.("judge", "Adjudicating debate factors and evidence quality...");
-    const judgeOutput = await runJudgeAgent(evidencePack, bullOutput, bearOutput);
-    if (!judgeOutput) {
-      console.warn("[AI Debate Orchestrator] Judge agent failed or produced ungrounded output. Falling back.");
-      return fallbackDebate();
-    }
-
-    // Step 4: Deterministic Scoring
-    const bullScore = computeDeterministicStrength(bullOutput.arguments, evidencePack.evidenceRegistry);
-    const bearScore = computeDeterministicStrength(bearOutput.arguments, evidencePack.evidenceRegistry);
-
-    // Map Bull Arguments
-    const bullArguments: DebateArgument[] = bullOutput.arguments.map((arg) => {
-      const evidence = mapRefsToEvidenceItems(arg.evidenceRefs, evidencePack.evidenceRegistry);
-      const caveatText = arg.counterpoints && arg.counterpoints.length > 0 ? arg.counterpoints.join(" ") : "Requires ongoing tracking.";
-      return {
-        argument: arg.claim,
-        evidence,
-        caveat: caveatText,
-      };
-    });
-
-    // Map Bear Arguments
-    const bearArguments: DebateArgument[] = bearOutput.arguments.map((arg) => {
-      const evidence = mapRefsToEvidenceItems(arg.evidenceRefs, evidencePack.evidenceRegistry);
-      const caveatText = arg.counterpoints && arg.counterpoints.length > 0 ? arg.counterpoints.join(" ") : "Requires multi-quarter monitoring.";
-      return {
-        argument: arg.claim,
-        evidence,
-        caveat: caveatText,
-      };
-    });
-
-    // Require non-empty arguments
-    if (bullArguments.length === 0 || bearArguments.length === 0) {
-      console.warn("[AI Debate Orchestrator] Empty Bull or Bear arguments after mapping. Falling back.");
-      return fallbackDebate();
-    }
-
-    const aiDebate: Debate = {
-      bullCase: {
-        arguments: bullArguments,
-        overallStrength: bullScore,
-      },
-      bearCase: {
-        arguments: bearArguments,
-        overallStrength: bearScore,
-      },
-      judgeVerdict: {
-        evidenceQuality: judgeOutput.evidenceQuality,
-        mostImportantUnresolvedQuestion: judgeOutput.mostImportantUnresolvedQuestion,
-        explanation: judgeOutput.reasoning,
-        unresolvedQuestionEvidenceRefs: judgeOutput.unresolvedQuestionEvidenceRefs,
-        evidenceRefs: judgeOutput.evidenceRefs,
-        bullScore,
-        bearScore,
-        confidence: judgeOutput.confidence,
-      },
-      mode: "ai_grounded",
-    };
-
-    return aiDebate;
-  } catch (error) {
-    console.warn("[AI Debate Orchestrator Exception]", error);
-    return fallbackDebate();
-  }
+  const {company,displayName,calculations,findings,facts} = investigation;
+  return {...generateLiveDebate(company,displayName,calculations,findings,facts),mode:"deterministic_fallback"};
 }

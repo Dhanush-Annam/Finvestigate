@@ -93,20 +93,15 @@ describe("Real Backend Attack Execution API", () => {
     }
   }, 30000);
 
-  it("returns N/A instead of 100.0% when zero claims or attacks are evaluated", async () => {
+  it("retires ticker-wide verification rates", async () => {
     const { app } = await import("../../src/server/api/server.js");
     const server = app.listen(0);
     const address = server.address() as any;
     const port = address.port;
     try {
       const res = await fetch(`http://localhost:${port}/api/verification-stats?ticker=NONEXISTENT_TICKER_XYZ`);
-      expect(res.status).toBe(200);
-      const data: any = await res.json();
-      expect(data.production.totalClaims).toBe(0);
-      expect(data.production.verificationRate).toBe("N/A");
-      expect(data.production.interceptionRate).toBe("N/A");
-      expect(data.adversarial.totalAttacks).toBe(0);
-      expect(data.adversarial.blockRate).toBe("N/A");
+      expect(res.status).toBe(410);
+      expect(await res.json()).not.toHaveProperty("verificationRate");
     } finally {
       server.close();
     }

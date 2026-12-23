@@ -1,15 +1,19 @@
+import { generateVerifiedBrief } from "../infrastructure/llm/orchestrator.js";
+import { providers } from "../infrastructure/llm/provider.js";
+import { checkAssertion } from "../domain/assertions.js";
 import cors from "cors";
 import express from "express";
 import helmet from "helmet";
 import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { existsSync } from "node:fs";
 import { resolve, join } from "node:path";
 import pino from "pino";
 import { pinoHttp } from "pino-http";
 import { z } from "zod";
-import { loadInvestigation } from "../application/evidence-store.js";
+import { loadInvestigation, readVersion, reportHistory } from "../application/evidence-store.js";
 import { getRepository } from "../infrastructure/db/repository.js";
-import { executeAdversarialAttack, isVerificationPass } from "../domain/verification.js";
+import { executeAdversarialAttack } from "../domain/verification.js";
 import { searchCompanies } from "../infrastructure/sources/live-cik.js";
 
 // Safely load environment configuration in non-test / standalone environments
@@ -22,11 +26,14 @@ if (typeof (process as any).loadEnvFile === "function") {
 }
 
 export const logger = pino({
+  redact: ['req.headers.authorization', 'req.headers["x-api-key"]', 'req.headers.cookie'],
   level: process.env.LOG_LEVEL || (process.env.NODE_ENV === "test" ? "silent" : "info"),
   timestamp: pino.stdTimeFunctions.isoTime,
 });
 
 const DEFAULT_ALLOWED_ORIGINS = [
+  "http://localhost:3001",
+  "http://127.0.0.1:3001",
   "http://localhost:5173",
   "http://localhost:3000",
   "http://127.0.0.1:5173",
@@ -128,7 +135,14 @@ export function rateLimiter(maxRequests = 120, windowMs = 60_000) {
     const now = Date.now();
     const record = ipRateLimits.get(ip);
 
-    if (!record || now > record.resetTime) {
+    if (!record || now >= record.resetTime) {
+      if (!record && ipRateLimits.size >= 10000) {
+        for (const [key, entry] of ipRateLimits) if (entry.resetTime <= now) ipRateLimits.delete(key);
+        if (ipRateLimits.size >= 10000) {
+          res.status(429).json({error:"Too many active clients. Try again shortly."});
+          return;
+        }
+      }
       ipRateLimits.set(ip, { count: 1, resetTime: now + windowMs });
       return next();
     }
@@ -157,7 +171,17 @@ export const AttackBodySchema = z.object({
 });
 
 app.get(["/health", "/api/health"], (_request, response) => {
-  response.json({ status: "ok", service: "finvestigate-api", version: "1.0.0" });
+  response.json({ status: "ok", service: "finvestigate-api", version: "2.0.0-rc.1" });
+});
+
+app.get("/api/ready", async (_req, res) => {
+  res.setHeader("Cache-Control","no-store");
+  try {
+    await (await getRepository()).currentRunId("NVDA");
+    res.json({status:"ready"});
+  } catch {
+    res.status(503).json({status:"unavailable"});
+  }
 });
 
 // Universal Equities Autocomplete Search
@@ -169,6 +193,86 @@ app.get("/api/search", async (request, response) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Search error.";
     response.status(500).json({ error: message, results: [] });
+  }
+});
+
+function reportError(error: unknown) {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "Report version not found.") return {status:404,error:message};
+  if (/^(Domestic coverage|Choose |Unable to retrieve comparable|.+ does not have sufficient multi-year)/.test(message))
+    return {status:422,error:message};
+  if (message === "SEC request timed out.") return {status:504,error:message};
+  if (message.startsWith("Filing source")) return {status:502,error:message};
+  return {status:503,error:"Report storage or processing is unavailable."};
+}
+
+app.use("/api/investigations", (_req,res,next) => {
+  res.setHeader("Cache-Control","no-store");
+  next();
+});
+
+app.get("/api/investigations/:ticker/versions", async (req,res) => {
+  try {
+    const versions = await reportHistory(req.params.ticker);
+    const canRefresh = process.env.NODE_ENV !== "production" && !process.env.API_SECRET_KEY;
+    res.json({versions, canRefresh});
+  } catch (error) {
+    const failure = reportError(error);
+    res.status(failure.status).json(failure);
+  }
+});
+
+app.get("/api/investigations/:ticker/versions/:runId", async (req,res) => {
+  try {
+    res.json(await readVersion(req.params.ticker, req.params.runId));
+  } catch (error) {
+    const failure = reportError(error);
+    res.status(failure.status).json(failure);
+  }
+});
+
+// Read-only diagnostic. No model call, publication, or production verification log.
+app.post("/api/investigations/:ticker/versions/:runId/check", async (req,res) => {
+  try {
+    const report = await readVersion(req.params.ticker,req.params.runId);
+    const result = checkAssertion(report,req.body);
+    res.status(result.pass ? 200 : 422).json(result);
+  } catch (error) {
+    const failure = reportError(error);
+    res.status(failure.status).json(failure);
+  }
+});
+
+// Explicit server-to-server operation. Never enable billable calls merely
+// because a developer has set a provider key for CLI tests.
+app.post("/api/investigations/:ticker/versions/:runId/brief", requireMutationAuth, async (req,res) => {
+  if (!process.env.API_SECRET_KEY?.trim() || process.env.ENABLE_MODEL_BRIEFS !== "true") {
+    res.status(503).json({error:"Model briefs are disabled."});
+    return;
+  }
+  const body = z.object({provider:z.enum(providers)}).strict().safeParse(req.body);
+  if (!body.success) {
+    res.status(400).json({error:"Choose gemini, groq or openrouter."});
+    return;
+  }
+  try {
+    const report = await readVersion(String(req.params.ticker),String(req.params.runId));
+    const result = await generateVerifiedBrief(report,body.data.provider);
+    const status = result.pass ? 200 : result.code === "disabled" ? 503 :
+      result.code === "timeout" ? 504 : result.code === "quota" ? 429 :
+      ["provider","auth","network","http","truncated","invalid_json"].includes(result.code) ? 502 : 422;
+    res.status(status).json(result);
+  } catch (error) {
+    const failure = reportError(error);
+    res.status(failure.status).json(failure);
+  }
+});
+app.post("/api/investigations/:ticker/refresh", requireMutationAuth, async (req,res) => {
+  try {
+    res.json(await loadInvestigation(String(req.params.ticker), undefined, true));
+  } catch (error) {
+    const failure = reportError(error);
+    res.status(failure.status).json(failure);
   }
 });
 
@@ -205,85 +309,13 @@ app.get("/api/investigations/:ticker/stream", async (request, response) => {
     sendEvent("complete", investigation);
     response.end();
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to stream investigation.";
-    sendEvent("error", { error: message });
+    sendEvent("error", reportError(error));
     response.end();
   }
 });
 
-app.get("/api/verification-stats", async (request, response) => {
-  try {
-    const repo = await getRepository();
-    const ticker = typeof request.query.ticker === "string" ? request.query.ticker : undefined;
-    const allLogs = await repo.getVerificationLogs(ticker);
-
-    // Production evidence logs (10-K filing ingestion audit)
-    const prodLogs = allLogs.filter((l) => l.sourceType === "production");
-    const prodTotal = prodLogs.length;
-    const prodVerified = prodLogs.filter((l) => isVerificationPass(l.result)).length;
-    const prodRejected = prodLogs.filter((l) => !isVerificationPass(l.result)).length;
-    const prodCrossCompany = prodLogs.filter((l) => l.result === "fail_cross_company").length;
-    const prodMissingRef = prodLogs.filter((l) => l.result === "fail_missing_ref").length;
-    const prodMismatch = prodLogs.filter((l) => l.result === "fail_mismatch").length;
-    const prodNullValue = prodLogs.filter((l) => l.result === "fail_null_value").length;
-    const prodSignFlip = prodLogs.filter((l) => l.result === "fail_sign_flip").length;
-    const prodRate = prodTotal > 0 ? `${((prodVerified / prodTotal) * 100).toFixed(1)}%` : "N/A";
-    const interceptionRate = prodTotal > 0 ? `${((prodRejected / prodTotal) * 100).toFixed(1)}%` : "N/A";
-
-    // Adversarial attack test traffic
-    const advLogs = allLogs.filter((l) => l.sourceType === "adversarial");
-    const totalAttacks = advLogs.length;
-    const blockedAttacks = advLogs.filter((l) => !isVerificationPass(l.result)).length;
-    const crossCompanyBlocked = advLogs.filter((l) => l.result === "fail_cross_company").length;
-    const missingRefBlocked = advLogs.filter((l) => l.result === "fail_missing_ref").length;
-    const numericDriftBlocked = advLogs.filter((l) => l.result === "fail_mismatch").length;
-    const signFlipBlocked = advLogs.filter((l) => l.result === "fail_sign_flip" || l.result === "fail_null_value").length;
-    const blockRate = totalAttacks > 0 ? `${((blockedAttacks / totalAttacks) * 100).toFixed(1)}%` : "N/A";
-
-    const production = {
-      totalClaims: prodTotal,
-      verifiedClaims: prodVerified,
-      rejectedClaims: prodRejected,
-      crossCompany: prodCrossCompany,
-      missingRef: prodMissingRef,
-      mismatch: prodMismatch,
-      nullValue: prodNullValue,
-      signFlip: prodSignFlip,
-      verificationRate: prodRate,
-      interceptionRate: interceptionRate,
-    };
-
-    const adversarial = {
-      totalAttacks,
-      blockedAttacks,
-      crossCompanyBlocked,
-      missingRefBlocked,
-      numericDriftBlocked,
-      signFlipBlocked,
-      blockRate,
-    };
-
-    response.json({
-      ticker: ticker?.toUpperCase() ?? "ALL",
-      // Segregated audit metrics
-      production,
-      adversarial,
-      // Backward-compatibility top-level mappings strictly for production filing evidence
-      totalClaims: prodTotal,
-      verifiedClaims: prodVerified,
-      rejectedClaims: prodRejected,
-      crossCompany: prodCrossCompany,
-      missingRef: prodMissingRef,
-      mismatch: prodMismatch,
-      nullValue: prodNullValue,
-      verificationRate: prodRate,
-      recentRejections: prodLogs.filter((l) => l.result !== "pass").slice(0, 8),
-      recentAttackLogs: advLogs.slice(0, 8),
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to retrieve verification stats.";
-    response.status(500).json({ error: message });
-  }
+app.get("/api/verification-stats", (_request,response) => {
+  response.status(410).json({error:"Historical verification attempts are not report-level checks."});
 });
 
 app.get("/api/investigations/:ticker", async (request, response) => {
@@ -291,8 +323,8 @@ app.get("/api/investigations/:ticker", async (request, response) => {
     const ticker = Array.isArray(request.params.ticker) ? request.params.ticker[0] : request.params.ticker;
     response.json(await loadInvestigation(ticker));
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to load investigation.";
-    response.status(message.includes("ENOENT") ? 404 : 500).json({ error: message });
+    const failure = reportError(error);
+    response.status(failure.status).json(failure);
   }
 });
 
@@ -347,7 +379,9 @@ app.use((err: any, _req: express.Request, res: express.Response, next: express.N
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3001;
 
 let serverInstance: ReturnType<typeof app.listen> | null = null;
-if (process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
+// Vite and Vercel mount this app inside their own HTTP servers.
+const standalone = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url;
+if (standalone && process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
   serverInstance = app.listen(PORT, () => logger.info(`Finvestigate API listening on http://localhost:${PORT}`));
 
   const handleShutdown = (signal: string) => {
