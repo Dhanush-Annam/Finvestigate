@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Fact, Calculation, Finding, ClaimCheck, Debate } from "../../shared/types/index.js";
 import type { detectAnomalies } from "../domain/findings.js";
 import type { buildCoreCalculations } from "../domain/calculations.js";
-import type { ForensicSuiteResult } from "../domain/forensic-models.js";
+import type { ScreeningCoverage } from "../../shared/types/index.js";
 
 export const InvestigationRunSchema = z.object({
   runId: z.string(),
@@ -26,6 +26,7 @@ export const CompanyRowSchema = z.object({
 export type CompanyRow = z.infer<typeof CompanyRowSchema>;
 
 export const VerificationLogSchema = z.object({
+  runId: z.string().nullable().optional(),
   id: z.string(),
   companyTicker: z.string(),
   claimText: z.string(),
@@ -76,7 +77,8 @@ export interface Investigation {
   calculations: Calculation[];
   anomalies: ReturnType<typeof detectAnomalies>;
   debate?: Debate;
-  forensics?: ForensicSuiteResult;
+  screening?: ScreeningCoverage[];
+  version?: import("../../shared/types/index.js").ReportVersion;
   isLiveMode?: boolean;
   runId?: string;
   verificationStats?: {

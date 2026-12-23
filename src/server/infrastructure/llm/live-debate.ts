@@ -1,3 +1,4 @@
+import { displayCalculationValue } from "../../../shared/utils/format.js";
 import type { Calculation, Debate, Fact, Finding } from "../../../shared/types/index.js";
 import { calculateFundamentalScores } from "../../domain/fundamental-scorer.js";
 
@@ -18,17 +19,7 @@ export function generateLiveDebate(
   const bullArguments = [];
   const bearArguments = [];
 
-  const formatGrowthVal = (c?: Calculation) => {
-    if (!c) return "N/A";
-    if (c.formula.startsWith("sign_flip")) {
-      const match = c.formula.match(/^sign_flip \(([^)]+)\)/);
-      return match ? match[1] : "sign flip";
-    }
-    if (c.unit === "USD" && c.value !== null) {
-      return `$${(c.value / 1_000_000_000).toFixed(1)}B`;
-    }
-    return c.value !== null ? `${(c.value * 100).toFixed(1)}%` : "N/A";
-  };
+  const formatGrowthVal = (c?: Calculation) => c ? displayCalculationValue(c) : "Unavailable";
 
   if (revGrowth && (revGrowth.value !== null ? revGrowth.value > 0 : revGrowth.formula.includes("turned profitable"))) {
     bullArguments.push({

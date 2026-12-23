@@ -69,13 +69,15 @@ async function saveDiskCache(cacheMap: Map<string, { cik: string; title: string 
 }
 
 const SMART_ALIASES: Record<string, { ticker: string; cik: string; displayName: string }> = {
+  RS: {ticker:"RS",cik:"0000861884",displayName:"Reliance, Inc."},
+  INTC: {ticker:"INTC",cik:"0000050863",displayName:"Intel Corporation"},
   NVDA: { ticker: "NVDA", cik: "0001045810", displayName: "NVIDIA CORP" },
   AAPL: { ticker: "AAPL", cik: "0000320193", displayName: "Apple Inc." },
   MSFT: { ticker: "MSFT", cik: "0000789019", displayName: "MICROSOFT CORP" },
   HDFC: { ticker: "HDFCBANK", cik: "BSE-500180", displayName: "HDFC Bank Limited" },
   HDFCBANK: { ticker: "HDFCBANK", cik: "BSE-500180", displayName: "HDFC Bank Limited" },
   HDB: { ticker: "HDB", cik: "0001144967", displayName: "HDFC Bank Limited (ADR)" },
-  INFOSYS: { ticker: "INFY", cik: "BSE-500209", displayName: "Infosys Limited" },
+  "INFY.US": {ticker:"INFY.US",cik:"0001067491",displayName:"Infosys Limited (ADR)"},
   INFY: { ticker: "INFY", cik: "BSE-500209", displayName: "Infosys Limited" },
   WIPRO: { ticker: "WIPRO", cik: "BSE-507685", displayName: "Wipro Limited" },
   WIT: { ticker: "WIT", cik: "0001123799", displayName: "Wipro Limited (ADR)" },
@@ -95,7 +97,8 @@ export async function resolveCik(tickerOrName: string): Promise<{ cik: string; d
   const query = tickerOrName.trim().toUpperCase();
   if (!query) return null;
 
-  if (SMART_ALIASES[query]) {
+  if (query === "INFOSYS" || query === "INFOSYS LIMITED") throw Error("Choose INFY for India or INFY.US for the US ADR.");
+  if (Object.hasOwn(SMART_ALIASES, query)) {
     return SMART_ALIASES[query];
   }
 
@@ -180,29 +183,13 @@ export async function resolveCik(tickerOrName: string): Promise<{ cik: string; d
         };
       }
 
-      // If user passed a 10-digit CIK directly
-      if (/^\d{1,10}$/.test(query)) {
-        const paddedTarget = query.padStart(10, "0");
-        for (const [sym, info] of memoryTickersCache.entries()) {
-          if (info.cik === paddedTarget) {
-            return {
-              cik: info.cik,
-              displayName: info.title,
-              ticker: sym,
-            };
-          }
-        }
-      }
-
-      // Substring title search as fallback
-      for (const [sym, info] of memoryTickersCache.entries()) {
-        if (info.title.toUpperCase().includes(query)) {
-          return {
-            cik: info.cik,
-            displayName: info.title,
-            ticker: sym,
-          };
-        }
+      const matches = [...memoryTickersCache.entries()].filter(([,info]) =>
+        /^\d{1,10}$/.test(query) ? info.cik===query.padStart(10,"0") : info.title.toUpperCase().includes(query));
+      if (matches.length === 1) {
+        const [ticker,info] = matches[0];
+        if (ticker==="INFY") return SMART_ALIASES["INFY.US"];
+        if (SMART_ALIASES[ticker]?.cik.startsWith("BSE-")) return null;
+        return {ticker,cik:info.cik,displayName:info.title};
       }
     }
 
@@ -228,17 +215,9 @@ const FEATURED_TICKERS: SearchResultItem[] = [
   { ticker: "GOOGL", displayName: "Alphabet Inc.", market: "US", cik: "0001652044" },
   { ticker: "TSLA", displayName: "Tesla, Inc.", market: "US", cik: "0001318605" },
   { ticker: "INTC", displayName: "Intel Corp", market: "US", cik: "0000050863" },
-  { ticker: "RELIANCE", displayName: "Reliance Industries Limited", market: "IN", cik: "BSE-500325" },
   { ticker: "TCS", displayName: "Tata Consultancy Services Ltd", market: "IN", cik: "BSE-532540" },
+  { ticker: "INFY.US", displayName: "Infosys Limited (ADR)", market:"US", cik:"0001067491" },
   { ticker: "INFY", displayName: "Infosys Limited", market: "IN", cik: "BSE-500209" },
-  { ticker: "HDFCBANK", displayName: "HDFC Bank Limited", market: "IN", cik: "BSE-500180" },
-  { ticker: "ICICIBANK", displayName: "ICICI Bank Limited", market: "IN", cik: "BSE-532174" },
-  { ticker: "TATAMOTORS", displayName: "Tata Motors Limited", market: "IN", cik: "BSE-500570" },
-  { ticker: "ITC", displayName: "ITC Limited", market: "IN", cik: "BSE-500875" },
-  { ticker: "LT", displayName: "Larsen & Toubro Limited", market: "IN", cik: "BSE-500510" },
-  { ticker: "WIPRO", displayName: "Wipro Limited", market: "IN", cik: "BSE-507685" },
-  { ticker: "BHARTIARTL", displayName: "Bharti Airtel Limited", market: "IN", cik: "BSE-532454" },
-  { ticker: "SBIN", displayName: "State Bank of India", market: "IN", cik: "BSE-500112" },
 ];
 
 export async function searchCompanies(query: string): Promise<SearchResultItem[]> {
@@ -277,7 +256,7 @@ export async function searchCompanies(query: string): Promise<SearchResultItem[]
   if (memoryTickersCache && results.length < 10) {
     for (const [sym, info] of memoryTickersCache.entries()) {
       if (results.length >= 10) break;
-      if (!added.has(sym)) {
+      if (!added.has(sym) && !SMART_ALIASES[sym]?.cik.startsWith("BSE-")) {
         if (sym.startsWith(cleanQ) || info.title.toUpperCase().includes(cleanQ)) {
           results.push({
             ticker: sym,

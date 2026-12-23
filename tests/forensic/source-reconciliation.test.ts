@@ -5,56 +5,35 @@ import { fetchDomesticIndianFacts, isDomesticIndianCompany } from "../../src/ser
 import { GAAP_TAG_MAPPINGS, IFRS_TAG_MAPPINGS } from "../../src/server/infrastructure/sources/live-edgar.js";
 import { FactSchema } from "../../src/shared/types/index.js";
 
-describe("Phase 2 — Source-Data Reconciliation & Provenance Audit", () => {
-  it("Reconciles NVDA CapEx against narrow PP&E accounting definition", async () => {
-    const raw = await readFile(resolve(process.cwd(), "data", "curated", "nvda.json"), "utf8");
-    const parsed = JSON.parse(raw);
-
-    const capexFacts = parsed.facts.filter((f: any) => f.metric === "capex");
-    expect(capexFacts).toHaveLength(2);
-
-    const fy2025 = capexFacts.find((f: any) => f.period.label === "FY2025");
-    const fy2026 = capexFacts.find((f: any) => f.period.label === "FY2026");
-
-    expect(fy2025).toBeDefined();
-    expect(fy2025.value).toBe(1400000000);
-    expect(fy2025.accountingDefinition).toBe("PaymentsToAcquirePropertyPlantAndEquipment (US-GAAP)");
-    expect(fy2025.lineItem).toContain("property, plant and equipment");
-
-    expect(fy2026).toBeDefined();
-    expect(fy2026.value).toBe(1900000000);
-    expect(fy2026.accountingDefinition).toBe("PaymentsToAcquirePropertyPlantAndEquipment (US-GAAP)");
-    expect(fy2026.lineItem).toContain("property, plant and equipment");
-
-    // Must validate against FactSchema
-    for (const f of capexFacts) {
-      expect(() => FactSchema.parse(f)).not.toThrow();
+describe("Source-Data Reconciliation & Provenance Audit", () => {
+  it("ties annual purchases and cash flow to issuer filings", async () => {
+    const {runFullPipeline} = await import("../../src/server/application/investigation-service.js");
+    for (const [company,purchases,fcf,accession] of [
+      ["NVDA",6042,96676,"0001045810-26-000021"],
+      ["AAPL",12715,98767,"0000320193-25-000079"]
+    ] as const) {
+      const report = await runFullPipeline(company);
+      const rows = report.facts.filter(f=>f.metric==="capex");
+      expect(rows[0].value).toBe(purchases*1e6);
+      expect(rows[0].accessionNumber).toBe(accession);
+      expect(rows[0].sourceUrl).toContain(accession);
+      if (company==="AAPL") expect(rows[1].value).toBe(9447e6);
+      expect(report.calculations.find(c=>c.metric==="free_cash_flow")?.value).toBe(fcf*1e6);
+      expect(report.debate).toBeUndefined();
+      expect(report.screening?.filter(s=>s.status==="available").map(s=>s.name)).toEqual(["Cash-flow accrual ratio"]);
     }
   });
 
-  it("Verifies full audited provenance on all domestic Indian companies", () => {
-    const indianTickers = ["RELIANCE", "TCS", "TATAMOTORS"];
-
-    for (const ticker of indianTickers) {
-      expect(isDomesticIndianCompany(ticker)).toBe(true);
-      const facts = fetchDomesticIndianFacts(ticker);
-      expect(facts).not.toBeNull();
-      expect(facts!.length).toBeGreaterThanOrEqual(10); // 5 metrics * 2 periods
-
-      for (const fact of facts!) {
-        // Every fact must validate against FactSchema
-        expect(() => FactSchema.parse(fact)).not.toThrow();
-
-        // Must have non-empty lineItem, accountingDefinition, and statement in source
-        expect(fact.lineItem).toBeDefined();
-        expect(fact.lineItem!.length).toBeGreaterThan(0);
-        expect(fact.accountingDefinition).toBeDefined();
-        expect(fact.accountingDefinition).toContain("Ind AS");
-        expect(fact.source).toContain("Consolidated");
-        expect(fact.unit).toBe("INR");
-        expect(fact.value).toBeGreaterThan(0);
+  it("scales only reconciled consolidated figures from INR crore", () => {
+    for (const [company,expected] of [["INFY",[162990,153670,26750,26248,35694,25210]],["TCS",[255324,240893,48553,45908]]] as const) {
+      const facts=fetchDomesticIndianFacts(company)!;
+      expect(facts.map(f=>f.value)).toEqual(expected.map(v=>v*1e7));
+      for (const fact of facts) {
+        expect(FactSchema.parse(fact).provenance?.scale).toBe(1e7);
+        expect(fact.sourceUrl).toContain("#page=");
       }
     }
+    expect(fetchDomesticIndianFacts("RELIANCE")).toBeNull();
   });
 
   it("Audits SEC revenue tag fallbacks and separation of GAAP vs IFRS taxonomies", () => {

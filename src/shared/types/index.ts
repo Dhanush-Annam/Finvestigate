@@ -22,6 +22,10 @@ export const FactSchema = z.object({
   statement: z.string().optional(),
   accessionNumber: z.string().optional(),
   filingDate: z.string().optional(),
+  provenance: z.object({
+    taxonomy: z.string(), tag: z.string(), originalValue: z.number(), scale: z.number(),
+    startDate: z.string().optional(), policy: z.string(), asOf: z.string(),
+  }).optional(),
   sourcePage: z.string().optional(),
   normalizedValue: z.number().nullable().optional(),
   runId: z.string().optional(),
@@ -196,68 +200,23 @@ export interface DiligenceVerdict {
   narrative: string;
 }
 
-export interface BeneishMScoreResult {
-  score: number | null;
-  interpretation: "HIGH_MANIPULATION_RISK" | "LOW_MANIPULATION_RISK" | "INSUFFICIENT_DATA";
-  threshold: number;
-  variables: {
-    dsri: { value: number | null; description: string; formula: string; flag: boolean };
-    gmi: { value: number | null; description: string; formula: string; flag: boolean };
-    aqi: { value: number | null; description: string; formula: string; flag: boolean };
-    sgi: { value: number | null; description: string; formula: string; flag: boolean };
-    depi: { value: number | null; description: string; formula: string; flag: boolean };
-    sgai: { value: number | null; description: string; formula: string; flag: boolean };
-    lvgi: { value: number | null; description: string; formula: string; flag: boolean };
-    tata: { value: number | null; description: string; formula: string; flag: boolean };
-  };
-  summary: string;
+export interface ScreeningCoverage {
+  name: string;
+  status: "available" | "insufficient_data" | "unsupported";
+  reasons: string[];
+  calcId?: string;
 }
 
-export interface AltmanZScoreResult {
-  score: number | null;
-  classification: "SAFE" | "GREY_ZONE" | "DISTRESS" | "INSUFFICIENT_DATA";
-  thresholds: { safe: number; distress: number };
-  components: {
-    x1: { value: number | null; description: string; weight: number };
-    x2: { value: number | null; description: string; weight: number };
-    x3: { value: number | null; description: string; weight: number };
-    x4: { value: number | null; description: string; weight: number };
-    x5: { value: number | null; description: string; weight: number };
-  };
-  summary: string;
+export interface ReportVersion {
+  runId: string;
+  savedAt: string;
+  formulaVersion: string;
+  sourceVersion: string;
+  sourceAsOf: string | null;
+  periodEnd: string | null;
+  currency: string;
+  standard: string;
+  source: "example" | "sec";
 }
 
-export interface SloanAccrualResult {
-  ratio: number | null;
-  interpretation: "AGGRESSIVE_ACCRUALS" | "BALANCED" | "HIGH_CASH_REALIZATION" | "INSUFFICIENT_DATA";
-  accrualsDollar: number | null;
-  totalAssets: number | null;
-  summary: string;
-}
-
-export interface PiotroskiFScoreResult {
-  score: number | null;
-  maxScore: number;
-  classification: "STRONG" | "MODERATE" | "WEAK" | "INSUFFICIENT_DATA";
-  signals: {
-    positiveNetIncome: boolean;
-    positiveRoa: boolean;
-    positiveOcf: boolean;
-    cashFlowGreaterThanNetIncome: boolean;
-    lowerLeverage: boolean;
-    higherCurrentRatio: boolean;
-    noDilution: boolean;
-    higherGrossMargin: boolean;
-    higherAssetTurnover: boolean;
-  };
-  summary: string;
-}
-
-export interface ForensicSuiteResult {
-  beneish: BeneishMScoreResult;
-  altman: AltmanZScoreResult;
-  sloan: SloanAccrualResult;
-  piotroski: PiotroskiFScoreResult;
-  calculations: Calculation[];
-  findings: Finding[];
-}
+export type VersionListItem = ReportVersion & { current: boolean };

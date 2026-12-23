@@ -33,14 +33,14 @@ describe("computeGrowth", () => {
   it("handles loss narrowing", () => {
     const res = computeGrowth(-2, -10);
     expect(res.value).toBeNull();
-    expect(res.sign_flip).toBe(true);
+    expect(res.sign_flip).toBe(false);
     expect(res.label).toBe("loss narrowed");
   });
 
   it("handles loss widening", () => {
     const res = computeGrowth(-15, -5);
     expect(res.value).toBeNull();
-    expect(res.sign_flip).toBe(true);
+    expect(res.sign_flip).toBe(false);
     expect(res.label).toBe("loss widened");
   });
 
@@ -82,4 +82,42 @@ describe("buildCoreCalculations", () => {
     // When Net Income <= 0, cash_conversion_ratio should be null
     expect(results.find((item) => item.metric === "cash_conversion_ratio")?.value).toBeNull();
   });
+});
+
+it("distinguishes equal losses and break-even from percentage growth",()=>{
+  expect(computeGrowth(-10,-10)).toMatchObject({value:null,label:"loss unchanged"});
+  expect(computeGrowth(0,-10)).toMatchObject({value:null,label:"reached break-even"});
+});
+
+it("rejects mixed issuers, incompatible currencies, duplicated facts and quarterly comparisons",()=>{
+  const a = fact("a","revenue",200,current);
+  const b = fact("b","revenue",100,prior);
+  for (const patch of [{company:"OTHER"},{unit:"INR"},{period:{...prior,kind:"quarterly"}}] as Partial<Fact>[])
+    expect(buildCoreCalculations("TEST",[a,{...b,...patch}],current,prior)).toEqual([]);
+  expect(buildCoreCalculations("TEST",[a,a,b],current,prior)).toEqual([]);
+});
+
+it("formats currencies, shares, ratios and unavailable values consistently", async()=>{
+  const {displayValue}=await import("../../src/shared/utils/format.js");
+  expect(displayValue(35694e7,"INR")).toBe("₹35,694 Cr");
+  expect(displayValue(1000,"SHARES")).toBe("1,000 shares");
+  expect(displayValue(.5,"RATIO")).toBe("0.50x");
+  expect(displayValue(.5,"PERCENT")).toBe("50%");
+  expect(displayValue(null,"USD")).toBe("Unavailable");
+});
+
+it("separates falling losses, cash flow changes and undefined percentages",()=>{
+  expect(computeGrowth(0,-10).sign_flip).toBe(false);
+  expect(computeGrowth(-10,-10).sign_flip).toBe(false);
+  const report = buildCoreCalculations("TEST",[
+    fact("a","operatingCashFlow",-4,current),fact("b","operatingCashFlow",-10,prior),
+    fact("c","netIncome",-4,current),fact("d","netIncome",-10,prior),
+    fact("e","revenue",1,current),fact("f","revenue",0,prior),
+  ].map(f=>({...f,unit:"INR"})),current,prior);
+  const growth = (name:string)=>report.find(c=>c.metric===name+"_growth_yoy")!;
+  expect(growth("operatingCashFlow").formula).toContain("increased");
+  expect(growth("operatingCashFlow").formula).toContain("₹");
+  expect(growth("netIncome").formula).toContain("loss narrowed");
+  expect(growth("revenue").formula).toContain("prior value is zero");
+  expect(growth("revenue").value).toBeNull();
 });

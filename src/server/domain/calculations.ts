@@ -1,6 +1,5 @@
+import { compatible, follows, reported, type Reported } from "./annual-inputs.js";
 import type { Calculation, Fact, Period } from "../../shared/types/index.js";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 
 type Metric = "revenue" | "netIncome" | "operatingCashFlow" | "capex" | "receivables";
 
@@ -11,49 +10,21 @@ export type GrowthResult = {
 };
 
 export function computeGrowth(current: number | null, prior: number | null): GrowthResult {
-  if (current === null || prior === null) {
-    return { value: null, label: "unavailable", sign_flip: false };
+  const undefinedGrowth = (label: string, sign_flip = false): GrowthResult =>
+    ({ value: null, label, sign_flip });
+  if (current === null || prior === null || !Number.isFinite(current) || !Number.isFinite(prior))
+    return undefinedGrowth("unavailable");
+  if (prior === 0) return undefinedGrowth("not meaningful (prior is 0)");
+  if (prior < 0) {
+    if (current === 0) return undefinedGrowth("reached break-even");
+    if (current > 0) return undefinedGrowth("turned profitable", true);
+    return undefinedGrowth(current === prior ? "loss unchanged" :
+      current > prior ? "loss narrowed" : "loss widened");
   }
-  if (prior === 0) {
-    return { value: null, label: "not meaningful (prior is 0)", sign_flip: false };
-  }
-
-  if (prior < 0 && current > 0) {
-    // Loss to profit
-    return {
-      value: null,
-      label: "turned profitable",
-      sign_flip: true,
-    };
-  }
-
-  if (prior < 0 && current < 0) {
-    // Loss narrowing or widening
-    const change = current - prior;
-    const label = change > 0 ? "loss narrowed" : "loss widened";
-    return {
-      value: null,
-      label,
-      sign_flip: true,
-    };
-  }
-
-  if (prior > 0 && current < 0) {
-    // Profit to loss
-    return {
-      value: null,
-      label: "swung to loss",
-      sign_flip: true,
-    };
-  }
-
-  // Both positive
+  if (current < 0) return undefinedGrowth("swung to loss", true);
   const value = (current - prior) / prior;
-  return {
-    value,
-    label: `${(value * 100).toFixed(1)}%`,
-    sign_flip: false,
-  };
+  if (!Number.isFinite(value)) return undefinedGrowth("unavailable");
+  return { value, label: (value * 100).toFixed(1) + "%", sign_flip: false };
 }
 
 function numberFor(facts: Fact[], metric: Metric, period: Period): Fact | undefined {
@@ -64,20 +35,25 @@ function growthCalculation(
   id: string,
   company: string,
   metric: Metric,
-  current: Fact,
-  previous: Fact,
+  current: Reported,
+  previous: Reported,
 ): Calculation {
   const growth = computeGrowth(current.value, previous.value);
-  const diffVal = current.value !== null && previous.value !== null ? current.value - previous.value : null;
-  const formattedDiff = diffVal !== null ? (diffVal >= 0 ? `+$${diffVal.toLocaleString("en-US")}` : `-$${Math.abs(diffVal).toLocaleString("en-US")}`) : "N/A";
+  const diff = current.value - previous.value;
+  const formattedDiff = new Intl.NumberFormat("en-US", {
+    style: "currency", currency: current.unit, signDisplay: "exceptZero",
+  }).format(diff);
+  const changeLabel = previous.value === 0 ? "prior value is zero" :
+    metric === "netIncome" ? growth.label :
+    diff === 0 ? "unchanged" : diff > 0 ? "increased" : "decreased";
 
   return {
     calcId: id,
     company,
     metric: `${metric}_growth_yoy`,
     period: current.period,
-    formula: growth.sign_flip
-      ? `sign_flip (${growth.label}): dollar change ${formattedDiff}`
+    formula: growth.value === null
+      ? `${growth.sign_flip ? "sign_flip" : "absolute_change"} (${changeLabel}): change ${formattedDiff}`
       : "(current_value - prior_value) / prior_value",
     inputFactIds: [current.factId, previous.factId],
     value: growth.value,
@@ -87,19 +63,8 @@ function growthCalculation(
 }
 
 export async function loadPeerFacts(peerTickers: string[]): Promise<Map<string, Fact[]>> {
-  const peerFactsMap = new Map<string, Fact[]>();
-  
-  for (const ticker of peerTickers) {
-    try {
-      const file = resolve(process.cwd(), "data", "curated", `${ticker.toLowerCase()}.json`);
-      const data = JSON.parse(await readFile(file, "utf8"));
-      peerFactsMap.set(ticker, data.facts || []);
-    } catch (error) {
-      console.warn(`Could not load peer data for ${ticker}:`, error instanceof Error ? error.message : "Unknown error");
-    }
-  }
-  
-  return peerFactsMap;
+  // Legacy peer estimates have no filing-backed lineage.
+  return new Map();
 }
 
 export function buildCoreCalculations(company: string, facts: Fact[], currentPeriod: Period, priorPeriod: Period): Calculation[] {
@@ -108,17 +73,19 @@ export function buildCoreCalculations(company: string, facts: Fact[], currentPer
   const normalizedCompany = company.toUpperCase();
 
   for (const metric of metrics) {
-    const current = numberFor(facts, metric, currentPeriod);
-    const previous = numberFor(facts, metric, priorPeriod);
-    if (current && previous) calculations.push(growthCalculation(`CALC-${normalizedCompany}-${metric}-growth-${current.period.label}`, company, metric, current, previous));
+    const current = reported(company, facts, metric, currentPeriod);
+    const previous = reported(company, facts, metric, priorPeriod);
+    if (current && previous && compatible(current, previous) && follows(current, priorPeriod)) {
+      calculations.push(growthCalculation(`CALC-${normalizedCompany}-${metric}-growth-${current.period.label}`, company, metric, current, previous));
+    }
   }
 
-  const operatingCashFlow = numberFor(facts, "operatingCashFlow", currentPeriod);
-  const netIncome = numberFor(facts, "netIncome", currentPeriod);
-  const capex = numberFor(facts, "capex", currentPeriod);
+  const operatingCashFlow = reported(company, facts, "operatingCashFlow", currentPeriod);
+  const netIncome = reported(company, facts, "netIncome", currentPeriod);
+  const capex = reported(company, facts, "capex", currentPeriod);
   const currencyUnit = operatingCashFlow?.unit === "INR" ? "INR" : "USD";
 
-  if (operatingCashFlow && capex) {
+  if (operatingCashFlow && capex && compatible(operatingCashFlow, capex) && capex.value >= 0) {
     calculations.push({
       calcId: `CALC-${normalizedCompany}-free-cash-flow-${currentPeriod.label}`,
       company,
@@ -126,16 +93,16 @@ export function buildCoreCalculations(company: string, facts: Fact[], currentPer
       period: currentPeriod,
       formula: "operating_cash_flow - capex",
       inputFactIds: [operatingCashFlow.factId, capex.factId],
-      value: operatingCashFlow.value !== null && capex.value !== null ? operatingCashFlow.value - capex.value : null,
+      value: operatingCashFlow.value - capex.value,
       unit: currencyUnit,
       type: "CALCULATION",
     });
   }
 
-  if (operatingCashFlow && netIncome) {
-    const isNiPositive = netIncome.value !== null && netIncome.value > 0;
-    const ratioVal = isNiPositive && operatingCashFlow.value !== null
-      ? Number((operatingCashFlow.value / netIncome.value!).toFixed(4))
+  if (operatingCashFlow && netIncome && compatible(operatingCashFlow, netIncome)) {
+    const isNiPositive = netIncome.value > 0;
+    const ratioVal = isNiPositive
+      ? operatingCashFlow.value / netIncome.value
       : null;
 
     calculations.push({
@@ -153,10 +120,10 @@ export function buildCoreCalculations(company: string, facts: Fact[], currentPer
     });
   }
 
-  if (operatingCashFlow && capex) {
-    const isOcfPositive = operatingCashFlow.value !== null && operatingCashFlow.value > 0;
-    const ratioVal = isOcfPositive && capex.value !== null
-      ? Number((capex.value / operatingCashFlow.value!).toFixed(4))
+  if (operatingCashFlow && capex && compatible(operatingCashFlow, capex) && capex.value >= 0) {
+    const isOcfPositive = operatingCashFlow.value > 0;
+    const ratioVal = isOcfPositive
+      ? capex.value / operatingCashFlow.value
       : null;
 
     calculations.push({
@@ -166,7 +133,7 @@ export function buildCoreCalculations(company: string, facts: Fact[], currentPer
       period: currentPeriod,
       formula: isOcfPositive
         ? "capex / operating_cash_flow"
-        : "capex / operating_cash_flow (not meaningful when OCF <= 0; captured by negative FCF)",
+        : "capex / operating_cash_flow (not meaningful when OCF <= 0)",
       inputFactIds: [capex.factId, operatingCashFlow.factId],
       value: ratioVal,
       unit: "RATIO",

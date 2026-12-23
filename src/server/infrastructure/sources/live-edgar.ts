@@ -1,6 +1,6 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { resolve, join } from "node:path";
-import type { Fact, Period } from "../../../shared/types/index.js";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import type { Fact } from "../../../shared/types/index.js";
 
 const SEC_USER_AGENT = process.env.SEC_USER_AGENT || "Finvestigate Research contact@finvestigate.dev";
 
@@ -32,24 +32,12 @@ class SecRateLimiter {
 
 export const secRateLimiter = new SecRateLimiter();
 
-type EdgarUnitFact = {
-  start?: string;
-  end: string;
-  val: number;
-  fy: number;
-  fp: string;
-  form: string;
-  filed: string;
-  frame?: string;
+type Row = {
+  start?: string; end: string; val: number; fy: number; fp: string;
+  form: string; filed: string; accn: string;
 };
-
-type EdgarConcept = {
-  label: string;
-  units?: {
-    USD?: EdgarUnitFact[];
-    INR?: EdgarUnitFact[];
-  };
-};
+type Concepts = Record<string, {label?: string; units: Record<string, Row[]>}>;
+type CompanyFacts = { cik: string | number; facts: Record<string, Concepts> };
 
 export const GAAP_TAG_MAPPINGS: Record<string, string[]> = {
   revenue: [
@@ -83,7 +71,7 @@ export const GAAP_TAG_MAPPINGS: Record<string, string[]> = {
   liabilities: [
     "Liabilities",
     "LiabilitiesCurrentAndNoncurrent",
-    "LiabilitiesAndStockholdersEquity",
+
   ],
   currentAssets: [
     "AssetsCurrent",
@@ -133,7 +121,7 @@ export const IFRS_TAG_MAPPINGS: Record<string, string[]> = {
   ],
   netIncome: [
     "ProfitLoss",
-    "ProfitLossFromOperatingActivities",
+
   ],
   operatingCashFlow: [
     "CashFlowsFromUsedInOperatingActivities",
@@ -186,82 +174,25 @@ export const IFRS_TAG_MAPPINGS: Record<string, string[]> = {
   ],
 };
 
-const CACHE_DIR = resolve(process.cwd(), "data", "cache");
-const EDGAR_CACHE_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days cache on disk
-
-interface CachedEdgarFacts {
-  timestamp: number;
-  facts: Fact[];
-}
-
-const memoryFactsCache = new Map<string, CachedEdgarFacts>();
-
-async function getCachedFacts(ticker: string): Promise<Fact[] | null> {
-  const norm = ticker.toLowerCase();
-
-  // 1. In-memory cache first
-  const mem = memoryFactsCache.get(norm);
-  if (mem && Date.now() - mem.timestamp < EDGAR_CACHE_TTL_MS) {
-    return mem.facts;
-  }
-
-  // 2. Disk cache
-  try {
-    const cachePath = join(CACHE_DIR, `${norm}_facts.json`);
-    const raw = await readFile(cachePath, "utf8");
-    const data = JSON.parse(raw) as CachedEdgarFacts;
-    if (Date.now() - data.timestamp < EDGAR_CACHE_TTL_MS && Array.isArray(data.facts) && data.facts.length > 0) {
-      memoryFactsCache.set(norm, data);
-      return data.facts;
-    }
-  } catch (_err) {
-    // Cache miss or read error
-  }
-  return null;
-}
-
-async function setCachedFacts(ticker: string, facts: Fact[]): Promise<void> {
-  const norm = ticker.toLowerCase();
-  const payload: CachedEdgarFacts = {
-    timestamp: Date.now(),
-    facts,
-  };
-  memoryFactsCache.set(norm, payload);
-
-  if (process.env.VERCEL) {
-    return; // Read-only serverless environment
-  }
-
-  try {
-    await mkdir(CACHE_DIR, { recursive: true });
-    const cachePath = join(CACHE_DIR, `${norm}_facts.json`);
-    await writeFile(cachePath, JSON.stringify(payload, null, 2), "utf8");
-  } catch (err: any) {
-    if (err && (err.code === "EROFS" || err.code === "EACCES" || err.code === "EPERM")) {
-      return; // Fallback smoothly to memory cache
-    }
-    console.warn(`Failed to write cache for ${ticker}:`, err instanceof Error ? err.message : err);
-  }
-}
-
-async function fetchWithRetry(url: string, headers: Record<string, string>, maxRetries = 3): Promise<Response> {
+async function fetchWithRetry(url: string, headers: Record<string, string>, maxRetries = 3): Promise<CompanyFacts | null> {
   let attempt = 0;
   while (attempt <= maxRetries) {
     await secRateLimiter.throttle();
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const timeoutId = setTimeout(() => controller.abort(), 18000);
 
     try {
       const response = await fetch(url, {
         headers,
         signal: controller.signal as any,
       });
-      clearTimeout(timeoutId);
-
       if (response.ok) {
-        return response;
+        const data = await response.json() as CompanyFacts;
+        clearTimeout(timeoutId);
+        return data;
       }
 
+      clearTimeout(timeoutId);
       // Retry on 429 Too Many Requests or 5xx server errors
       if (response.status === 429 || response.status >= 500) {
         attempt++;
@@ -272,7 +203,7 @@ async function fetchWithRetry(url: string, headers: Record<string, string>, maxR
         }
       }
 
-      return response;
+      return null;
     } catch (err) {
       clearTimeout(timeoutId);
       attempt++;
@@ -287,116 +218,79 @@ async function fetchWithRetry(url: string, headers: Record<string, string>, maxR
   throw new Error(`Failed to fetch ${url} after ${maxRetries} retries.`);
 }
 
-export async function fetchLiveCompanyFacts(cik: string, ticker: string, displayName: string): Promise<Fact[] | null> {
-  const normalizedTicker = ticker.toUpperCase();
+const duration = new Set(["revenue", "netIncome", "operatingCashFlow", "capex"]);
+const supported = [...duration, "receivables", "assets", "liabilities"];
+const days = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 86400000;
 
-  // 1. Check disk / memory cache first
-  const cached = await getCachedFacts(normalizedTicker);
-  if (cached) {
-    return cached;
+// Anchor each year to the latest annual duration in its original filing.
+// Comparative rows carry the filing's FY, which may differ from the period's FY.
+export function normalizeEdgar(data: CompanyFacts, cik: string, company: string): Fact[] {
+  if (!/^\d{1,10}$/.test(cik) || Number(data.cik) !== Number(cik)) return [];
+  const output: Fact[][] = [];
+  for (const taxonomy of ["us-gaap", "ifrs-full"]) {
+    const concepts = data.facts[taxonomy];
+    if (!concepts) continue;
+    const mapping = taxonomy === "us-gaap" ? GAAP_TAG_MAPPINGS : IFRS_TAG_MAPPINGS;
+    for (const unit of ["USD", "INR"] as const) {
+      const candidates = supported.flatMap(metric => mapping[metric].flatMap((tag, rank) =>
+        (concepts[tag]?.units?.[unit] ?? []).filter(r =>
+          /^(10-K|20-F)(\/A)?$/.test(r.form) && r.fp === "FY" && Number.isInteger(r.fy)
+          && /^\d{10}-\d{2}-\d{6}$/.test(r.accn) && Number.isFinite(r.val)
+          && days(r.end, r.filed) >= 0 && (duration.has(metric)
+            ? !!r.start && days(r.start,r.end) >= 350 && days(r.start,r.end) <= 375 : !r.start)
+        ).map(r => ({metric, tag, rank, r}))
+      )).sort((a,b) => b.r.filed.localeCompare(a.r.filed) || b.r.accn.localeCompare(a.r.accn) || a.rank-b.rank);
+      const anchors = new Map<string,Row>();
+      for (const {r,metric} of candidates) {
+        if (metric !== "revenue" || r.form.endsWith("/A") || days(r.end,r.filed)>300) continue;
+        if (!anchors.has(r.end)) anchors.set(r.end,r);
+      }
+      const facts: Fact[] = [];
+      for (const anchor of [...anchors.values()].sort((a,b)=>b.end.localeCompare(a.end)).slice(0,5)) {
+        const label = "FY"+anchor.fy;
+        if (facts.some(f=>f.period.label===label)) return [];
+        for (const metric of supported) {
+          const match = candidates.find(c => c.metric===metric && c.r.end===anchor.end &&
+            (!duration.has(metric) || c.r.start===anchor.start));
+          if (!match) continue;
+          const {r,tag} = match;
+          const accession = r.accn.replaceAll("-","");
+          const lineItem = concepts[tag].label || tag;
+          facts.push({
+            company, metric, factId: company+"-"+(metric==="revenue"?"REV":metric.toUpperCase())+"-"+label,
+            period: {label,endDate:r.end,kind:"annual"}, value:r.val, normalizedValue:r.val, unit,
+            source: company+" "+r.form+" · "+r.filed, lineItem,
+            statement: ["operatingCashFlow","capex"].includes(metric) ? "Cash flows" :
+              duration.has(metric) ? "Income statement" : "Balance sheet",
+            sourceUrl: "https://www.sec.gov/Archives/edgar/data/"+Number(cik)+"/"+accession+"/"+r.accn+"-index.html",
+            accessionNumber:r.accn, filingDate:r.filed, accountingDefinition:taxonomy+":"+tag,
+            provenance:{taxonomy,tag,startDate:r.start,originalValue:r.val,scale:1,asOf:r.filed,
+              policy:"Latest filed matching period, including amendments and comparative revisions"},
+            type:"FACT",availability:"reported"
+          });
+        }
+      }
+      if (facts.length) output.push(facts);
+    }
   }
+  // A currency or reporting regime change requires explicit reconciliation.
+  return output.length===1 ? output[0] : [];
+}
 
-  const paddedCik = cik.padStart(10, "0");
-  const url = `https://data.sec.gov/api/xbrl/companyfacts/CIK${paddedCik}.json`;
-
-  try {
-    const response = await fetchWithRetry(url, SEC_DATA_HEADERS);
-
-    if (!response.ok) {
-      console.warn(`SEC EDGAR returned status ${response.status} for CIK ${paddedCik}`);
-      return null;
-    }
-
-    const edgarData = (await response.json()) as any;
-    const isGaap = Boolean(edgarData?.facts?.["us-gaap"]);
-    const isIfrs = Boolean(edgarData?.facts?.["ifrs-full"]);
-    const taxonomy = isGaap
-      ? edgarData.facts["us-gaap"]
-      : isIfrs
-      ? edgarData.facts["ifrs-full"]
-      : null;
-    if (!taxonomy) return null;
-
-    const tagMappings = isGaap ? GAAP_TAG_MAPPINGS : IFRS_TAG_MAPPINGS;
-    const accountingStandard = isGaap ? "US-GAAP" : "IFRS";
-    const facts: Fact[] = [];
-
-    for (const [targetMetric, tags] of Object.entries(tagMappings)) {
-      let concept: EdgarConcept | undefined;
-      let matchedTag = "";
-      for (const tag of tags) {
-        if (taxonomy[tag]) {
-          concept = taxonomy[tag];
-          matchedTag = tag;
-          break;
-        }
-      }
-
-      const unitsList = concept?.units?.USD || concept?.units?.INR;
-      const factUnit = concept?.units?.USD ? "USD" : concept?.units?.INR ? "INR" : null;
-      if (!concept || !unitsList || !factUnit) continue;
-
-      // Filter for annual (10-K or 20-F) facts
-      const annualFacts = unitsList.filter((u) => {
-        const isAnnualForm = u.form === "10-K" || u.form === "20-F";
-        if (!isAnnualForm || u.fp !== "FY" || u.val === undefined) return false;
-        
-        if (u.start) {
-          // Duration fact (income statement, cash flow): must span ~340-390 days
-          const startTime = new Date(u.start).getTime();
-          const endTime = new Date(u.end).getTime();
-          const days = (endTime - startTime) / (1000 * 60 * 60 * 24);
-          return days >= 340 && days <= 390;
-        } else {
-          // Instant fact (balance sheet e.g. receivables, assets): end date year is fiscal year
-          return true;
-        }
-      });
-      
-      // Group by actual fiscal year of the end date, pick latest filed entry per year
-      const yearMap = new Map<number, EdgarUnitFact>();
-      for (const f of annualFacts) {
-        const actualFy = parseInt(f.end.substring(0, 4), 10);
-        if (isNaN(actualFy) || actualFy < 2023) continue;
-        const existing = yearMap.get(actualFy);
-        if (!existing || f.filed > existing.filed) {
-          yearMap.set(actualFy, f);
-        }
-      }
-
-      for (const [fy, u] of yearMap.entries()) {
-        const period: Period = {
-          label: `FY${fy}`,
-          endDate: u.end,
-          kind: "annual",
-        };
-
-        const factId = `${normalizedTicker}-${targetMetric.toUpperCase()}-FY${fy}`;
-        facts.push({
-          factId,
-          company: normalizedTicker,
-          metric: targetMetric,
-          period,
-          value: u.val,
-          unit: factUnit,
-          source: `${displayName} FY${fy} Form ${u.form} (${concept.label || matchedTag}), EDGAR`,
-          sourceUrl: `https://www.sec.gov/edgar/browse/?CIK=${paddedCik}`,
-          type: "FACT",
-          availability: "reported",
-          lineItem: concept.label || matchedTag,
-          accountingDefinition: `${matchedTag} (${accountingStandard})`,
-        });
-      }
-    }
-
-    if (facts.length > 0) {
-      await setCachedFacts(normalizedTicker, facts);
-      return facts;
-    }
-
-    return null;
-  } catch (error) {
-    console.error(`Error fetching live EDGAR facts for CIK ${cik}:`, error instanceof Error ? error.message : error);
-    return null;
+export const pinnedUS = new Map([["NVDA","0001045810"],["AAPL","0000320193"]]);
+export async function fetchLiveCompanyFacts(cik: string, ticker: string, displayName: string, latest = false): Promise<Fact[] | null> {
+  const company = ticker.toUpperCase();
+  const padded = cik.padStart(10,"0");
+  if (!/^\d{10}$/.test(padded)) return null;
+  let data: CompanyFacts;
+  if (pinnedUS.has(company) && pinnedUS.get(company) !== padded) return null;
+  if (!latest && pinnedUS.get(company) === padded) {
+    data = JSON.parse(await readFile(resolve("data/raw",company.toLowerCase()+"-companyfacts.json"),"utf8"));
+  } else {
+    const response = await fetchWithRetry("https://data.sec.gov/api/xbrl/companyfacts/CIK"+padded+".json",SEC_DATA_HEADERS);
+    if (!response) return null;
+    data = response;
   }
+  const facts = normalizeEdgar(data,padded,company);
+  return facts.length ? facts : null;
 }

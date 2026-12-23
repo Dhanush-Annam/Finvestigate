@@ -1,204 +1,112 @@
 import { describe, expect, it } from "vitest";
 import type { Fact, Period } from "../../src/shared/types/index.js";
-import {
-  computeBeneishMScore,
-  computeAltmanZScore,
-  computeSloanAccruals,
-  computePiotroskiFScore,
-  runForensicSuite,
-} from "../../src/server/domain/forensic-models.js";
+import { runForensicSuite } from "../../src/server/domain/forensic-models.js";
+import { runFullPipeline } from "../../src/server/application/investigation-service.js";
 
-describe("Forensic Quantitative Models Suite", () => {
-  const pCurrent: Period = { label: "FY2025", endDate: "2025-12-31", kind: "annual" };
-  const pPrior: Period = { label: "FY2024", endDate: "2024-12-31", kind: "annual" };
+const years: Period[] = [2025,2024,2023].map(y => ({
+  label:"FY"+y, endDate:y+"-12-31", kind:"annual",
+}));
 
-  const createFact = (
-    metric: string,
-    period: Period,
-    value: number,
-    company = "TESTCO"
-  ): Fact => ({
-    factId: `${company}-${metric.toUpperCase()}-${period.label}`,
-    company,
-    metric,
-    period,
-    value,
-    unit: "USD",
-    source: "Audited 10-K",
-    sourceUrl: "https://www.sec.gov",
-    type: "FACT",
-    availability: "reported",
+// Synthetic listed manufacturer. Values are in whole currency units except shares.
+const ledger: Record<string,number[]> = {
+  assets:[120,100,90], currentAssets:[60,40], currentLiabilities:[24,20],
+  netIncome:[24,10], operatingCashFlow:[18], incomeContinuing:[24],
+  incomeBeforeExtraordinary:[15,10], commonSharesIssued:[0], revenue:[150,100],
+  receivables:[18,10], grossProfit:[75,40], sga:[12,10], depreciation:[4,3],
+  ppe:[36,30], noncurrentSecurities:[12,10], longTermDebt:[12,20],
+  totalLongTermDebt:[21,20], retainedEarnings:[24], liabilities:[60], ebit:[12],
+  marketEquity:[120], stockholdersEquity:[60],
+};
+const rows = Object.entries(ledger).flatMap(([metric,values]) =>
+  values.map((value,i):Fact => ({
+    company:"TEST", metric, period:years[i], value, factId:metric+i, type:"FACT",
+    unit:metric==="commonSharesIssued" ? "SHARES" : "USD", availability:"reported",
+    source:"Worked example", sourceUrl:"https://example.org/statement",
+  })));
+const run = (facts = rows) => runForensicSuite("TEST",facts,years,"listed-manufacturer");
+const change = (id:string, patch:Partial<Fact>) => rows.map(f=>f.factId===id ? {...f,...patch} : f);
+
+describe("Accounting screens",()=>{
+  it("reconciles the eight Beneish indices including the sign of leverage",()=>{
+    const {beneish,findings} = run();
+    const expected = {dsri:1.2,gmi:.8,aqi:.5,sgi:1.5,depi:10/11,sgai:.8,tata:.05,lvgi:.75};
+    for (const [key,value] of Object.entries(expected))
+      expect(beneish.variables[key as keyof typeof expected]).toBeCloseTo(value,10);
+    expect(beneish.score).toBeCloseTo(-1.81795454545,9);
+    expect(beneish.aboveThreshold).toBe(true);
+    expect(run(change("operatingCashFlow0",{value:36})).beneish.aboveThreshold).toBe(false);
+    expect(findings).toEqual([]);
   });
 
-  describe("Beneish M-Score (Earnings Manipulation)", () => {
-    it("computes a safe Beneish M-Score (M <= -1.78) for a healthy company", () => {
-      const facts: Fact[] = [
-        createFact("revenue", pCurrent, 100_000_000),
-        createFact("revenue", pPrior, 90_000_000),
-        createFact("receivables", pCurrent, 10_000_000),
-        createFact("receivables", pPrior, 9_500_000),
-        createFact("netIncome", pCurrent, 15_000_000),
-        createFact("operatingCashFlow", pCurrent, 20_000_000),
-        createFact("grossProfit", pCurrent, 40_000_000),
-        createFact("grossProfit", pPrior, 36_000_000),
-        createFact("assets", pCurrent, 120_000_000),
-        createFact("assets", pPrior, 110_000_000),
-      ];
-
-      const res = computeBeneishMScore("TESTCO", facts, pCurrent, pPrior);
-      expect(res.score).not.toBeNull();
-      expect(res.score!).toBeLessThan(-1.78);
-      expect(res.interpretation).toBe("LOW_MANIPULATION_RISK");
-      expect(res.variables.dsri.value).toBeCloseTo(0.95, 1);
-    });
-
-    it("flags high manipulation risk (M > -1.78) when receivables surge, accruals spike, and margins deteriorate", () => {
-      const facts: Fact[] = [
-        createFact("revenue", pCurrent, 150_000_000),
-        createFact("revenue", pPrior, 100_000_000),
-        // Receivables exploded 3x faster than revenue
-        createFact("receivables", pCurrent, 60_000_000),
-        createFact("receivables", pPrior, 15_000_000),
-        // Huge net income with negligible cash flow (aggressive accruals)
-        createFact("netIncome", pCurrent, 45_000_000),
-        createFact("operatingCashFlow", pCurrent, 2_000_000),
-        createFact("grossProfit", pCurrent, 30_000_000),
-        createFact("grossProfit", pPrior, 45_000_000),
-        createFact("assets", pCurrent, 100_000_000),
-        createFact("assets", pPrior, 80_000_000),
-      ];
-
-      const res = computeBeneishMScore("TESTCO", facts, pCurrent, pPrior);
-      expect(res.score).not.toBeNull();
-      expect(res.score!).toBeGreaterThan(-1.78);
-      expect(res.interpretation).toBe("HIGH_MANIPULATION_RISK");
-      expect(res.variables.dsri.flag).toBe(true);
-      expect(res.variables.tata.flag).toBe(true);
-    });
+  it("uses dated market equity, working capital, retained earnings and EBIT for Altman",()=>{
+    const {altman} = run();
+    expect(altman.components).toEqual({x1:.3,x2:.2,x3:.1,x4:2,x5:1.25});
+    expect(altman.score).toBeCloseTo(3.42,10);
+    expect(run(change("marketEquity0",{period:years[1]})).altman.score).toBeNull();
+    expect(run(change("ebit0",{value:-12})).altman.score).toBeCloseTo(2.76,10);
+    expect(runForensicSuite("TEST",rows,years,"nonfinancial").altman.status).toBe("unsupported");
   });
 
-  describe("Altman Z-Score (Solvency & Bankruptcy Risk)", () => {
-    it("classifies strong solvent balance sheet as SAFE (Z > 2.99)", () => {
-      const facts: Fact[] = [
-        createFact("revenue", pCurrent, 100_000_000),
-        createFact("assets", pCurrent, 100_000_000),
-        createFact("currentAssets", pCurrent, 60_000_000),
-        createFact("currentLiabilities", pCurrent, 20_000_000),
-        createFact("liabilities", pCurrent, 30_000_000),
-        createFact("stockholdersEquity", pCurrent, 70_000_000),
-        createFact("ebit", pCurrent, 25_000_000),
-        createFact("netIncome", pCurrent, 20_000_000),
-      ];
-
-      const res = computeAltmanZScore("TESTCO", facts, pCurrent);
-      expect(res.score).not.toBeNull();
-      expect(res.score!).toBeGreaterThan(2.99);
-      expect(res.classification).toBe("SAFE");
-      expect(res.components.x1.value).toBe(0.4);
-    });
-
-    it("classifies heavily indebted, loss-making company as DISTRESS (Z < 1.81)", () => {
-      const facts: Fact[] = [
-        createFact("revenue", pCurrent, 50_000_000),
-        createFact("assets", pCurrent, 100_000_000),
-        createFact("currentAssets", pCurrent, 10_000_000),
-        createFact("currentLiabilities", pCurrent, 35_000_000),
-        createFact("liabilities", pCurrent, 95_000_000),
-        createFact("stockholdersEquity", pCurrent, 5_000_000),
-        createFact("ebit", pCurrent, -15_000_000),
-        createFact("netIncome", pCurrent, -20_000_000),
-      ];
-
-      const res = computeAltmanZScore("TESTCO", facts, pCurrent);
-      expect(res.score).not.toBeNull();
-      expect(res.score!).toBeLessThan(1.81);
-      expect(res.classification).toBe("DISTRESS");
-    });
+  it("uses beginning assets for ROA and turnover and average assets for debt",()=>{
+    // Absolute debt rises from 20 to 21, but 21/110 is less than 20/95.
+    const {piotroski} = run();
+    expect(piotroski.score).toBe(9);
+    expect(Object.keys(piotroski.signals)).toHaveLength(9);
+    expect(run(change("incomeBeforeExtraordinary0",{value:11})).piotroski.score).toBe(8);
+    expect(run(change("commonSharesIssued0",{value:1})).piotroski.score).toBe(8);
+    expect(run(change("commonSharesIssued0",{value:null})).piotroski.signals.noIssuance).toBeNull();
+    expect(run(change("totalLongTermDebt0",{value:24})).piotroski.signals.lowerLeverage).toBe(false);
+    expect(runForensicSuite("TEST",rows,years.slice(0,2),"nonfinancial").piotroski.score).toBeNull();
   });
 
-  describe("Sloan Accrual Ratio (Earnings Quality)", () => {
-    it("flags aggressive accruals when Net Income far exceeds OCF", () => {
-      const facts: Fact[] = [
-        createFact("netIncome", pCurrent, 50_000_000),
-        createFact("operatingCashFlow", pCurrent, 10_000_000),
-        createFact("assets", pCurrent, 200_000_000),
-      ];
-
-      const res = computeSloanAccruals("TESTCO", facts, pCurrent);
-      expect(res.ratio).toBe(0.20);
-      expect(res.interpretation).toBe("AGGRESSIVE_ACCRUALS");
-    });
-
-    it("identifies high cash realization when OCF exceeds Net Income", () => {
-      const facts: Fact[] = [
-        createFact("netIncome", pCurrent, 20_000_000),
-        createFact("operatingCashFlow", pCurrent, 60_000_000),
-        createFact("assets", pCurrent, 200_000_000),
-      ];
-
-      const res = computeSloanAccruals("TESTCO", facts, pCurrent);
-      expect(res.ratio).toBe(-0.20);
-      expect(res.interpretation).toBe("HIGH_CASH_REALIZATION");
-    });
+  it("exposes accruals and average assets for both signs and zero",()=>{
+    expect(run().sloan).toMatchObject({accruals:6,averageAssets:110,ratio:6/110});
+    expect(run(change("netIncome0",{value:12})).sloan.ratio).toBe(-6/110);
+    expect(run(change("netIncome0",{value:18})).sloan.ratio).toBe(0);
   });
 
-  describe("Piotroski F-Score (9-Point Fundamental Test)", () => {
-    it("awards high score (STRONG >= 8) to profitable, liquid, expanding firm", () => {
-      const facts: Fact[] = [
-        createFact("revenue", pCurrent, 120_000_000),
-        createFact("revenue", pPrior, 100_000_000),
-        createFact("netIncome", pCurrent, 25_000_000),
-        createFact("netIncome", pPrior, 20_000_000),
-        createFact("operatingCashFlow", pCurrent, 30_000_000),
-        createFact("assets", pCurrent, 100_000_000),
-        createFact("assets", pPrior, 95_000_000),
-        createFact("currentAssets", pCurrent, 40_000_000),
-        createFact("currentLiabilities", pCurrent, 20_000_000),
-        createFact("currentAssets", pPrior, 35_000_000),
-        createFact("currentLiabilities", pPrior, 20_000_000),
-        createFact("grossProfit", pCurrent, 60_000_000),
-        createFact("grossProfit", pPrior, 48_000_000),
-        createFact("longTermDebt", pCurrent, 10_000_000),
-        createFact("longTermDebt", pPrior, 12_000_000),
-        createFact("shares", pCurrent, 10_000_000),
-        createFact("shares", pPrior, 10_000_000),
-      ];
-
-      const res = computePiotroskiFScore("TESTCO", facts, pCurrent, pPrior);
-      expect(res.score).toBeGreaterThanOrEqual(8);
-      expect(res.classification).toBe("STRONG");
-    });
+  it("requires each cited input and rejects incidental evidence",()=>{
+    const suite = run();
+    expect(suite.calculations).toHaveLength(4);
+    expect(run([...rows].reverse())).toEqual(suite);
+    expect(suite.sloan.inputFactIds).toEqual(["assets0","assets1","netIncome0","operatingCashFlow0"]);
+    for (const calc of suite.calculations) {
+      expect(calc.inputFactIds).not.toContain("stockholdersEquity0");
+      for (const id of calc.inputFactIds) {
+        const missing = run(rows.filter(f=>f.factId!==id));
+        expect(missing.calculations.map(c=>c.metric)).not.toContain(calc.metric);
+      }
+    }
   });
 
-  describe("runForensicSuite Pipeline Integration", () => {
-    it("creates verifiable calculations and generates findings for distress or manipulation", () => {
-      const facts: Fact[] = [
-        createFact("revenue", pCurrent, 150_000_000),
-        createFact("revenue", pPrior, 100_000_000),
-        createFact("receivables", pCurrent, 60_000_000),
-        createFact("receivables", pPrior, 15_000_000),
-        createFact("netIncome", pCurrent, 45_000_000),
-        createFact("operatingCashFlow", pCurrent, 2_000_000),
-        createFact("assets", pCurrent, 100_000_000),
-        createFact("assets", pPrior, 80_000_000),
-        createFact("liabilities", pCurrent, 90_000_000),
-        createFact("stockholdersEquity", pCurrent, 10_000_000),
-      ];
+  it.each(["unknown","financial"] as const)("excludes %s sectors even with complete figures",sector=>{
+    const suite=runForensicSuite("TEST",rows,years,sector);
+    expect(suite.calculations).toEqual([]);
+    expect(suite.screening.every(s=>s.status==="unsupported")).toBe(true);
+  });
 
-      const suite = runForensicSuite("TESTCO", facts, [pCurrent, pPrior]);
-      expect(suite.calculations.length).toBeGreaterThanOrEqual(3);
+  it("rejects ambiguous, unavailable, wrong-company and inconsistent balances",()=>{
+    for (const patch of [{unit:"INR"},{company:"OTHER"},{value:0},{availability:"unavailable"},
+      {period:{...years[0],endDate:"2025-11-30"}},{value:Infinity}] as Partial<Fact>[])
+      expect(run(change("assets0",patch)).calculations).toEqual([]);
+    expect(run([...rows,rows[0]]).calculations).toEqual([]);
+    expect(run(change("liabilities0",{value:0})).altman.score).toBeNull();
+    expect(run(change("receivables1",{value:0})).beneish.score).toBeNull();
+    expect(runForensicSuite("TEST",rows,[years[0],years[2]],"nonfinancial").sloan.ratio).toBeNull();
+    expect(runForensicSuite("TEST",rows,[],"nonfinancial").calculations).toEqual([]);
+  });
 
-      const beneishCalc = suite.calculations.find((c) => c.metric === "beneish_m_score");
-      expect(beneishCalc).toBeDefined();
-      expect(beneishCalc?.calcId).toBe("CALC-TESTCO-beneish-m-score-FY2025");
-
-      const altmanCalc = suite.calculations.find((c) => c.metric === "altman_z_score");
-      expect(altmanCalc).toBeDefined();
-
-      // Because Beneish was high risk, a finding should have been generated
-      const beneishFinding = suite.findings.find((f) => f.category === "earnings_manipulation_risk");
-      expect(beneishFinding).toBeDefined();
-      expect(beneishFinding?.calculationRefs).toContain("CALC-TESTCO-beneish-m-score-FY2025");
+  it.each([["NVDA",.10897476162359769],["AAPL",.0014581184472695489]] as const)(
+    "reconciles %s to filing amounts",async (ticker,expected)=>{
+      const report=await runFullPipeline(ticker);
+      const calc=report.calculations.find(c=>c.metric==="sloan_accrual_ratio")!;
+      expect(calc.value).toBeCloseTo(expected,12);
+      expect(calc.inputFactIds).toHaveLength(4);
+      expect(report.screening?.filter(s=>s.status==="available").map(s=>s.calcId)).toEqual([calc.calcId]);
     });
+  it.each(["INFY","TCS"])("does not infer assets or award missing points for %s",async ticker=>{
+    const report=await runFullPipeline(ticker);
+    expect(report.screening).toHaveLength(4);
+    expect(report.screening!.every(s=>!s.calcId && s.reasons.length)).toBe(true);
   });
 });
