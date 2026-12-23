@@ -1,384 +1,166 @@
-import React, { useEffect, useRef, useState } from "react";
+import { VersionPicker } from "./components/VersionPicker.js";
+import { Workspace, tabs, type TabId } from "./components/Workspace.js";
+import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import "./styles.css";
+import "./research.css";
 
-import type { InvestigationData, VerificationScoreboardData } from "./types/index.js";
-import { InvestigationHeader } from "./components/InvestigationHeader.js";
-import { ExecutiveOverviewTab } from "./components/ExecutiveOverviewTab.js";
-import { ForensicRadarTab } from "./components/ForensicRadarTab.js";
-import { DebatePanel } from "./components/DebatePanel.js";
-import { EvidenceLineage } from "./components/EvidenceLineage.js";
-import { ClaimCheckerPanel } from "./components/ClaimCheckerPanel.js";
-import { RejectedDrawer } from "./components/RejectedDrawer.js";
-import { DossierModal } from "./components/DossierModal.js";
-import { ScaleIcon, ActivityIcon, FileTextIcon, TerminalIcon } from "./components/Icons.js";
-
-type TabId = "overview" | "radar" | "debate" | "lineage";
+import type { InvestigationData } from "./types/index.js";
+import { Brand, Home, Search, remember } from "./components/Research.js";
+import "./workspace.css";
 
 function parseUrlRoute(): { ticker: string; tab: TabId } {
   const path = window.location.pathname;
   const hash = window.location.hash.replace(/^#/, "");
 
   // Match /company/:ticker/:tab or /company/:ticker
-  const match = path.match(/^\/company\/([^/]+)(?:\/([^/]+))?/) || hash.match(/^\/company\/([^/]+)(?:\/([^/]+))?/);
+  const match =
+    path.match(/^\/company\/([^/]+)(?:\/([^/]+))?/) || hash.match(/^\/company\/([^/]+)(?:\/([^/]+))?/);
   if (match) {
-    const rawTicker = match[1]?.toUpperCase() || "NVDA";
+    const rawTicker = /^[a-z0-9.-]+$/i.test(match[1]) ? match[1].toUpperCase() : "";
     const rawTab = (match[2]?.toLowerCase() as TabId) || "overview";
-    const validTabs: TabId[] = ["overview", "radar", "debate", "lineage"];
+    const validTabs = Object.keys(tabs);
     const tab = validTabs.includes(rawTab) ? rawTab : "overview";
     return { ticker: rawTicker, tab };
   }
-  return { ticker: "NVDA", tab: "overview" };
+  return { ticker: "", tab: "overview" };
 }
 
 function App() {
   const initial = parseUrlRoute();
+  const [version, setVersion] = useState(new URLSearchParams(location.search).get("version"));
   const [ticker, setTicker] = useState(initial.ticker);
   const [activeTab, setActiveTab] = useState<TabId>(initial.tab);
 
   const [investigation, setInvestigation] = useState<InvestigationData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selectedCalcId, setSelectedCalcId] = useState<string | null>(null);
-  const [liveQuery, setLiveQuery] = useState("");
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [streamProgress, setStreamProgress] = useState<{ stage: string; progress: number; message: string } | null>(null);
+  const [savedRun, setSavedRun] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  function navigate(symbol: string, tab: TabId = "overview", runId: string | null = null) {
+    if (symbol === ticker && error) setAttempt((n) => n + 1);
+    const url = symbol ? "/company/" + encodeURIComponent(symbol) + "/" + tab : "/";
+    const destination = url + (runId ? "?version=" + encodeURIComponent(runId) : "");
+    if (location.pathname + location.search + location.hash !== destination) history.pushState(null, "", destination);
+    setVersion(runId);
+    setTicker(symbol);
+    setActiveTab(tab);
+    window.scrollTo(0, 0);
+  }
+  const handleSelectTicker = (value: string) => navigate(value.trim().toUpperCase());
+  const handleTabChange = (tab: TabId) => navigate(ticker, tab, version);
 
-  const [showRejectedDrawer, setShowRejectedDrawer] = useState(false);
-  const [showExportModal, setShowExportModal] = useState(false);
-
-  // Scoreboard / Verification Stats
-  const [companyScoreboard, setCompanyScoreboard] = useState<VerificationScoreboardData | null>(null);
-
-  const evidencePanelRef = useRef<HTMLDivElement>(null);
-
-  // Sync URL on state changes
-  const updateUrlRoute = (newTicker: string, newTab: TabId) => {
-    const targetUrl = `/company/${encodeURIComponent(newTicker)}/${newTab}`;
-    if (window.location.pathname !== targetUrl) {
-      window.history.pushState({ ticker: newTicker, tab: newTab }, "", targetUrl);
-    }
-    document.title = `Finvestigate — ${newTicker} [${newTab.toUpperCase()}]`;
-  };
-
-  // Handle browser Back / Forward buttons
   useEffect(() => {
-    const handlePopState = () => {
+    const back = () => {
       const route = parseUrlRoute();
+      setVersion(new URLSearchParams(location.search).get("version"));
       setTicker(route.ticker);
       setActiveTab(route.tab);
-      fetchCompanyData(route.ticker);
     };
-    window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
   }, []);
-
-  const fetchScoreboardData = (targetTicker?: string) => {
-    const symbolToFetch = targetTicker ?? ticker;
-    if (symbolToFetch) {
-      fetch(`/api/verification-stats?ticker=${encodeURIComponent(symbolToFetch)}`)
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => data && setCompanyScoreboard(data))
-        .catch(() => {});
-    }
-  };
-
-  const fetchCompanyData = (targetTicker: string) => {
-    setInvestigation(null);
-    setError(null);
-    setSearchError(null);
-    setLoading(true);
-    setStreamProgress({ stage: "connecting", progress: 10, message: `Connecting to financial stream for ${targetTicker}...` });
-
-    // Try Server-Sent Events (SSE) live streaming endpoint first
-    if (typeof window.EventSource !== "undefined") {
-      let eventSource: EventSource | null = null;
-      let completed = false;
-
-      try {
-        eventSource = new EventSource(`/api/investigations/${encodeURIComponent(targetTicker)}/stream`);
-
-        eventSource.addEventListener("progress", (event) => {
-          try {
-            const data = JSON.parse(event.data);
-            setStreamProgress(data);
-          } catch {}
-        });
-
-        eventSource.addEventListener("complete", (event) => {
-          completed = true;
-          eventSource?.close();
-          try {
-            const data = JSON.parse(event.data) as InvestigationData;
-            setInvestigation(data);
-            setSelectedCalcId(data.calculations[0]?.calcId ?? null);
-            setTicker(data.company);
-            fetchScoreboardData(data.company);
-          } catch (e) {
-            setError("Failed to parse investigation data.");
-          } finally {
-            setLoading(false);
-            setStreamProgress(null);
-          }
-        });
-
-        eventSource.addEventListener("error", () => {
-          if (!completed) {
-            eventSource?.close();
-            // Fall back to standard REST API fetch
-            fetchStandardRest(targetTicker);
-          }
-        });
-
-        return;
-      } catch {
-        // Fall back to REST if EventSource creation fails
-      }
-    }
-
-    fetchStandardRest(targetTicker);
-  };
-
-  const fetchStandardRest = (targetTicker: string) => {
-    fetch(`/api/investigations/${encodeURIComponent(targetTicker)}`)
-      .then(async (response) => {
-        if (response.ok) return response.json() as Promise<InvestigationData>;
-        const errJson = await response.json().catch(() => ({}));
-        return Promise.reject(
-          new Error(
-            errJson.error ||
-              `Unable to retrieve regulatory filings for "${targetTicker}". Try NVDA, AAPL, MSFT, RELIANCE, TCS, or INFY.`
-          )
-        );
-      })
-      .then((data) => {
-        setInvestigation(data);
-        setSelectedCalcId(data.calculations[0]?.calcId ?? null);
-        setTicker(data.company);
-        fetchScoreboardData(data.company);
-      })
-      .catch((reason: unknown) => {
-        setError(reason instanceof Error ? reason.message : "Unable to load investigation.");
-      })
-      .finally(() => {
-        setLoading(false);
-        setStreamProgress(null);
-      });
-  };
+  useEffect(() => {
+    document.title = ticker
+      ? ticker + " · " + activeTab + " | Finvestigate"
+      : "Finvestigate | Company research";
+  }, [ticker, activeTab]);
 
   useEffect(() => {
-    fetchCompanyData(ticker);
-    fetchScoreboardData(ticker);
-    updateUrlRoute(ticker, activeTab);
-  }, []);
+    setInvestigation(null);
+    setSavedRun(null);
+    setError(null);
+    if (!ticker) return;
+    const request = new AbortController();
+    async function load() {
+      try {
+        const suffix = version ? "/versions/" + encodeURIComponent(version) : "";
+        const response = await fetch("/api/investigations/" + encodeURIComponent(ticker) + suffix, {
+          signal: request.signal,
+        }).catch(() => {
+          throw Error("Could not reach the filing service. Check your connection and try again.");
+        });
+        const data = await response.json().catch(() => null);
+        if (response.status === 422 || response.status === 502 || response.status === 504) throw Error(data?.error);
+        if (response.status === 404 && version) throw Error("This saved version is unavailable for this company.");
+        if (response.status === 404 && data?.error)
+          throw Error("No filing found for this ticker. Check the symbol or choose another company.");
+        if (!response.ok || !data)
+          throw Error("The filing service is unavailable. Please try again shortly.");
+        if (!data.company || ![data.calculations, data.facts, data.findings, data.claimChecks].every(Array.isArray))
+          throw Error("The filing service returned an incomplete report. Please try again.");
+        if (request.signal.aborted) return;
+        setInvestigation(data);
 
-  const handleTabChange = (tab: TabId) => {
-    setActiveTab(tab);
-    updateUrlRoute(ticker, tab);
-  };
-
-  const handleSelectTicker = (newTicker: string) => {
-    const clean = newTicker.trim().toUpperCase();
-    setTicker(clean);
-    updateUrlRoute(clean, activeTab);
-    fetchCompanyData(clean);
-  };
-
-  const handleCustomSearch = (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!liveQuery.trim()) {
-      setSearchError("Please enter a ticker symbol or SEC CIK (e.g. INFY, INTC, TSLA, AAPL)");
-      return;
-    }
-    setSearchError(null);
-    const cleanTicker = liveQuery.trim().toUpperCase();
-    setLiveQuery("");
-    handleSelectTicker(cleanTicker);
-  };
-
-  const inspectCalculation = (calcId: string | null) => {
-    setSelectedCalcId(calcId);
-    handleTabChange("lineage");
-    setTimeout(() => {
-      if (evidencePanelRef.current) {
-        evidencePanelRef.current.scrollIntoView({ behavior: "smooth" });
+        remember(data);
+      } catch (err) {
+        if (request.signal.aborted) return;
+        setError(err instanceof Error ? err.message : "Unable to load filings.");
+        if (!version) {
+          try {
+            const response = await fetch("/api/investigations/" + encodeURIComponent(ticker) + "/versions", {
+              signal: request.signal,
+            });
+            const history = await response.json();
+            if (!request.signal.aborted) setSavedRun(history.versions?.[0]?.runId ?? null);
+          } catch { /* Keep the original error visible. */ }
+        }
       }
-    }, 50);
-  };
+    }
+    void load();
+    return () => request.abort();
+  }, [ticker, version, attempt]);
 
-  const prodStats = companyScoreboard?.production ?? companyScoreboard;
-  const verifiedCount = prodStats?.verifiedClaims ?? investigation?.verificationStats?.verifiedClaims ?? (investigation?.facts?.length ?? 85);
-  const rejectedCount = prodStats?.rejectedClaims ?? investigation?.verificationStats?.rejectedClaims ?? 0;
-  const totalCount = prodStats?.totalClaims ?? investigation?.verificationStats?.totalClaims ?? (verifiedCount + rejectedCount);
-
-  const divergenceCount = investigation?.findings.length ?? 0;
-  const divergenceAlert = divergenceCount > 0;
-
+  if (!ticker) return <Home open={handleSelectTicker} />;
+  const end = investigation?.facts.map(f=>f.period.endDate).sort().at(-1);
+  const asOf = investigation?.facts.map(f=>f.provenance?.asOf).sort().at(-1);
   return (
-    <div className="app-shell institutional-terminal">
-      {/* 1. Header with Universal Autocomplete & Ticker Benchmark Row */}
-      <InvestigationHeader
-        investigation={investigation}
-        ticker={ticker}
-        liveQuery={liveQuery}
-        searchError={searchError}
-        loading={loading}
-        streamProgress={streamProgress}
-        onSearchChange={setLiveQuery}
-        onSearchSubmit={handleCustomSearch}
-        onSelectTicker={handleSelectTicker}
-        onOpenExportModal={() => setShowExportModal(true)}
-        onToggleDrawer={() => setShowRejectedDrawer(!showRejectedDrawer)}
-        rejectedCount={rejectedCount}
-        verifiedCount={verifiedCount}
-        totalCount={totalCount}
-      />
-
-      {/* Rejection Audit Log Drawer */}
-      <RejectedDrawer
-        isOpen={showRejectedDrawer}
-        onClose={() => setShowRejectedDrawer(false)}
-        rejectedItems={investigation?.verificationStats?.rejectedItems ?? []}
-        verifiedCount={verifiedCount}
-      />
-
-      {/* Institutional Tab Navigation Bar */}
-      <nav className="workstation-tab-bar" aria-label="Terminal Workspaces">
-        <button
-          type="button"
-          className={`tab-button ${activeTab === "overview" ? "active" : ""}`}
-          onClick={() => handleTabChange("overview")}
-        >
-          <FileTextIcon size={14} />
-          <span>Executive Overview</span>
-        </button>
-
-        <button
-          type="button"
-          className={`tab-button ${activeTab === "radar" ? "active" : ""}`}
-          onClick={() => handleTabChange("radar")}
-        >
-          <ActivityIcon size={14} />
-          <span>Forensic Radar</span>
-          {divergenceCount > 0 && <span className="tab-pill-counter">{divergenceCount}</span>}
-        </button>
-
-        <button
-          type="button"
-          className={`tab-button ${activeTab === "debate" ? "active" : ""}`}
-          onClick={() => handleTabChange("debate")}
-        >
-          <ScaleIcon size={14} />
-          <span>Courtroom AI Debate</span>
-        </button>
-
-        <button
-          type="button"
-          className={`tab-button ${activeTab === "lineage" ? "active" : ""}`}
-          onClick={() => handleTabChange("lineage")}
-        >
-          <TerminalIcon size={14} />
-          <span>Evidence Lineage DAG</span>
-        </button>
-      </nav>
-
+    <div className="research desk">
+      <header className="research toolrow">
+        <Brand home={() => navigate("")} />
+        <Search open={handleSelectTicker} />
+      </header>
+      {!investigation && !error && (
+        <p className="loadingNote" role="status">
+          Loading filings for {ticker}…
+        </p>
+      )}
+      {investigation && (
+        <section className="research identity">
+          <h1>
+            {investigation.displayName} <small>{investigation.company}</small>
+          </h1>
+          <p>{investigation.isLiveMode ? "SEC filings" : "Historical example"} · Year ended {investigation.version?.periodEnd ?? end ?? "unknown"} · Source as of {investigation.version?.sourceAsOf ?? asOf ?? "unknown"}</p>
+        </section>
+      )}
+      {investigation?.version && (
+        <VersionPicker key={investigation.runId} report={investigation}
+          select={id => navigate(investigation.company, activeTab, id)} />
+      )}
       {/* Error Fallback Banner */}
       {error && (
-        <section className="error-banner">
-          <h3>Filing Ingestion Notice</h3>
+        <section className="error-banner" role="alert">
+          <h3>Couldn’t load {ticker}</h3>
           <p>{error}</p>
           <div className="error-actions">
-            <button type="button" onClick={() => handleSelectTicker("NVDA")}>NVIDIA (NVDA)</button>
-            <button type="button" onClick={() => handleSelectTicker("AAPL")}>Apple (AAPL)</button>
-            <button type="button" onClick={() => handleSelectTicker("INFY")}>Infosys (INFY)</button>
-            <button type="button" onClick={() => handleSelectTicker("RELIANCE")}>Reliance (RELIANCE)</button>
+            {savedRun && <button onClick={() => navigate(ticker,activeTab,savedRun)}>Open last saved report</button>}
+            {version && <button onClick={() => navigate(ticker,activeTab)}>Open current report</button>}
+            <button type="button" onClick={() => setAttempt((n) => n + 1)}>
+              Try again
+            </button>
+            <button type="button" onClick={() => handleSelectTicker("NVDA")}>
+              NVIDIA (NVDA)
+            </button>
+            <button type="button" onClick={() => handleSelectTicker("AAPL")}>
+              Apple (AAPL)
+            </button>
+            <button type="button" onClick={() => handleSelectTicker("INFY")}>
+              Infosys (INFY)
+            </button>
           </div>
         </section>
       )}
 
-      {/* Active Tab Content Area */}
-      {investigation && (
-        <main className="workstation-viewport">
-          <div className="screen-active-tab-container">
-            {activeTab === "overview" && (
-              <ExecutiveOverviewTab
-                investigation={investigation}
-                onInspectCalculation={inspectCalculation}
-                onNavigateToTab={handleTabChange}
-              />
-            )}
-
-            {activeTab === "radar" && (
-              <ForensicRadarTab
-                investigation={investigation}
-                onInspectCalculation={inspectCalculation}
-              />
-            )}
-
-            {activeTab === "debate" && investigation.debate && (
-              <div className="tab-pane debate-tab-pane">
-                <DebatePanel
-                  debate={investigation.debate}
-                  company={investigation.company}
-                  onInspectCalculation={inspectCalculation}
-                />
-              </div>
-            )}
-
-            {activeTab === "lineage" && (
-              <div className="tab-pane lineage-tab-pane">
-                <EvidenceLineage
-                  company={investigation.company}
-                  calculations={investigation.calculations}
-                  facts={investigation.facts}
-                  selectedCalcId={selectedCalcId}
-                  onSelectCalcId={setSelectedCalcId}
-                  innerRef={evidencePanelRef}
-                />
-                <ClaimCheckerPanel claimChecks={investigation.claimChecks} />
-              </div>
-            )}
-          </div>
-
-          {/* Printable Report Section (Rendered strictly during window.print()) */}
-          <div className="printable-audit-report-container">
-            <header className="print-report-header">
-              <h1>Finvestigate — Institutional Forensic Audit Dossier</h1>
-              <p>Company: {investigation.displayName} ({investigation.company}) | CIK / Identifier: {investigation.cik}</p>
-              <p>Generated: {new Date().toISOString()} | Grounding Standard: 100% Audited Regulatory Disclosures</p>
-            </header>
-
-            <ExecutiveOverviewTab
-              investigation={investigation}
-              onInspectCalculation={inspectCalculation}
-              onNavigateToTab={() => {}}
-            />
-
-            <ForensicRadarTab
-              investigation={investigation}
-              onInspectCalculation={inspectCalculation}
-            />
-
-            {investigation.debate && (
-              <DebatePanel
-                debate={investigation.debate}
-                company={investigation.company}
-                onInspectCalculation={inspectCalculation}
-              />
-            )}
-          </div>
-        </main>
-      )}
-
-      {/* Export Committee Dossier Modal */}
-      <DossierModal
-        isOpen={showExportModal}
-        onClose={() => setShowExportModal(false)}
-        investigation={investigation}
-        divergenceAlert={divergenceAlert}
-        verifiedCount={verifiedCount}
-        rejectedCount={rejectedCount}
-      />
+      {investigation && <Workspace key={"report-" + investigation.runId} data={investigation} tab={activeTab} navigate={handleTabChange} />}
     </div>
   );
 }
@@ -386,5 +168,5 @@ function App() {
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />
-  </React.StrictMode>
+  </React.StrictMode>,
 );

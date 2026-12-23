@@ -1,10 +1,25 @@
-import { defineConfig } from "vite";
+import { defineConfig, type PreviewServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 
+async function mountApi(server: ViteDevServer | PreviewServer) {
+  const { app } = await import("./src/server/api/server.js");
+  server.middlewares.use((req, res, next) => {
+    // Preserve the /api prefix. Vite owns HTML, static assets and hot reload.
+    if (req.url?.startsWith("/api/") || req.url === "/health") {
+      app(req, res, next);
+    } else {
+      next();
+    }
+  });
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), {
+    name: "finvestigate-api",
+    configureServer: mountApi,
+    configurePreviewServer: mountApi,
+  }],
   server: {
     port: 5173,
-    proxy: { "/api": "http://localhost:3001" },
   },
 });

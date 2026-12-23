@@ -1,4 +1,4 @@
-import type { Fact, Calculation, Finding, ClaimCheck, Debate, ForensicSuiteResult } from "../../shared/types/index.js";
+import type { Fact, Calculation, Finding, ClaimCheck, Debate, ScreeningCoverage } from "../../shared/types/index.js";
 
 export type VerificationScoreboardData = {
   ticker: string;
@@ -93,7 +93,9 @@ export type InvestigationData = {
   findings: Finding[];
   claimChecks: ClaimCheck[];
   debate?: Debate;
-  forensics?: ForensicSuiteResult;
+  screening?: ScreeningCoverage[];
+  runId?: string;
+  version?: import("../../shared/types/index.js").ReportVersion;
   peers?: string[];
   isLiveMode?: boolean;
   cachedAt?: string;
@@ -168,57 +170,4 @@ export const WORKFLOW_STAGES: WorkflowStage[] = [
   },
 ];
 
-export const labelFor = (metric: string) =>
-  ({
-    revenue: "Revenue",
-    netIncome: "Net income",
-    operatingCashFlow: "Operating cash flow",
-    receivables: "Accounts receivable",
-    capex: "Capital expenditures (CapEx)",
-    assets: "Total assets",
-    liabilities: "Total liabilities",
-    stockholdersEquity: "Stockholders' equity",
-    currentAssets: "Current assets",
-    currentLiabilities: "Current liabilities",
-    ebit: "Operating income (EBIT)",
-    grossProfit: "Gross profit",
-    revenue_growth_yoy: "Revenue growth",
-    netIncome_growth_yoy: "Net income growth",
-    operatingCashFlow_growth_yoy: "Operating cash-flow growth",
-    receivables_growth_yoy: "Receivables growth",
-    free_cash_flow: "Free cash flow",
-    cash_conversion_ratio: "Cash conversion ratio",
-    capex_to_ocf_ratio: "CapEx / OCF ratio",
-  }[metric] ?? metric);
-
-export const displayCalculationValue = (calculation: { value: number | null; unit: string; formula: string }) => {
-  if (calculation.formula.startsWith("sign_flip")) {
-    const match = calculation.formula.match(/^sign_flip \(([^)]+)\)/);
-    if (match) return match[1];
-  }
-  if (calculation.value === null) return "N/A";
-  if (calculation.unit === "PERCENT") return `${(calculation.value * 100).toFixed(1)}%`;
-  if (calculation.unit === "RATIO") return `${calculation.value.toFixed(2)}x`;
-  if (calculation.unit === "USD") return `$${(calculation.value / 1_000_000_000).toFixed(1)}B`;
-  if (calculation.unit === "INR") {
-    if (Math.abs(calculation.value) >= 10_000_000) {
-      return `₹${(calculation.value / 10_000_000).toLocaleString(undefined, { maximumFractionDigits: 0 })} Cr`;
-    }
-    return `₹${calculation.value.toLocaleString()}`;
-  }
-  return calculation.value.toLocaleString();
-};
-
-export const displayValue = (value: number | null, unit: string) => {
-  if (value === null) return "Unavailable";
-  if (unit === "PERCENT") return `${(value * 100).toFixed(1)}%`;
-  if (unit === "RATIO") return `${value.toFixed(2)}x`;
-  if (unit === "USD") return `$${(value / 1_000_000_000).toFixed(1)}B`;
-  if (unit === "INR") {
-    if (Math.abs(value) >= 10_000_000) {
-      return `₹${(value / 10_000_000).toLocaleString(undefined, { maximumFractionDigits: 0 })} Cr`;
-    }
-    return `₹${value.toLocaleString()}`;
-  }
-  return value.toLocaleString();
-};
+export { labelFor, displayCalculationValue, displayValue } from "../../shared/utils/format.js";

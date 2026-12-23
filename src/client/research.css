@@ -1,0 +1,393 @@
+.research,
+.brief,
+.fullReport,
+.loadingNote {
+  max-width: 1100px;
+  margin: auto;
+  color: #f3f3f4;
+}
+.home {
+  width: 90%;
+  padding: 24px 0 64px;
+}
+.toolrow,
+.shelf,
+.identity,
+.finder,
+.finBrand,
+.entry,
+.year,
+.choices,
+.identity > div {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.toolrow,
+.shelf,
+.identity {
+  justify-content: space-between;
+}
+.toolrow {
+  border-bottom: 1px solid #343439;
+  padding-bottom: 20px;
+}
+.research button,
+.brief button,
+.fullReport > summary,
+.brief summary {
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+}
+.research .finBrand {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.7px;
+  gap: 9px;
+}
+.finBrand svg,
+.research .quiet,
+.brief .quiet,
+.year a,
+.brief summary {
+  color: #ffc163;
+}
+.research .quiet,
+.brief .quiet,
+.identity button,
+.brief summary,
+.year a {
+  font-size: 14px;
+  padding: 10px 0;
+}
+.lead {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  gap: 7%;
+  align-items: center;
+  padding: 68px 0;
+}
+.lead h1,
+.identity h1,
+.brief h2,
+.shelf h2 {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 1.13;
+  color: inherit;
+}
+.lead h1 {
+  font-size: clamp(38px, 4.5vw, 62px);
+  max-width: 17ch;
+}
+.lead p,
+.brief p,
+.library p,
+.loadingNote {
+  font-size: 16px;
+  line-height: 1.7;
+  color: #b9bac1;
+  margin: 20px 0 26px;
+  max-width: 52ch;
+}
+.filingArt {
+  width: 100%;
+}
+.finder {
+  position: relative;
+  padding: 7px 8px 7px 17px;
+  background: #232428;
+  border: 1px solid #505158;
+  border-radius: 13px;
+  gap: 10px;
+}
+.finder:focus-within {
+  border-color: #ffb444;
+}
+.finder input {
+  min-width: 0;
+  flex: 1;
+  font: inherit;
+  font-size: 15px;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: white;
+  padding: 0;
+}
+.finder input::placeholder {
+  color: #b4b5bc;
+}
+.finder > button {
+  background: #ffb444;
+  border-radius: 8px;
+  padding: 11px 20px;
+  font-size: 15px;
+  color: #201500;
+  font-weight: 600;
+}
+.finder > button:hover {
+  background: #ffc875;
+}
+.toolrow .finder {
+  width: min(480px, 60%);
+  padding-block: 4px;
+}
+.toolrow .finder > button {
+  padding: 7px 12px;
+}
+.hits {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 0;
+  width: 100%;
+  border: 1px solid #48494d;
+  z-index: 100;
+  background: #202125;
+  border-radius: 10px;
+  box-shadow: 0 14px 30px #0006;
+  overflow: auto;
+  max-height: 44vh;
+}
+.hits button,
+.hits p {
+  padding: 12px 14px;
+  text-align: left;
+  display: flex;
+  width: 100%;
+  gap: 12px;
+  font-size: 14px;
+  margin: 0;
+}
+.hits b {
+  color: #ffbc57;
+}
+.hits button:hover,
+.hits button[aria-selected="true"],
+.entry:hover {
+  background: #303136;
+}
+.shelf {
+  padding-bottom: 15px;
+}
+.shelf h2 {
+  font-size: 23px;
+}
+.shelf button,
+.choices button,
+.identity button {
+  font-size: 14px;
+  border-radius: 8px;
+  padding: 8px 14px;
+  color: #bfc0c7;
+}
+.identity button {
+  border: 1px solid #44454a;
+}
+.shelf button[aria-pressed="true"],
+.choices button[aria-pressed="true"] {
+  background: #ffb44420;
+  color: #ffc163;
+}
+.entry {
+  width: 100%;
+  padding: 19px 8px;
+  text-align: left;
+}
+.library .entry {
+  border-top: 1px solid #333438;
+}
+.entry b {
+  flex: 1;
+  font-size: 15px;
+  font-weight: 600;
+}
+.entry span,
+.entry svg {
+  font-size: 14px;
+  color: #b3b4b9;
+}
+.entry span:last-child {
+  font-size: 20px;
+  color: #ffc163;
+}
+.identity {
+  padding: 32px 0 26px;
+}
+.identity h1 {
+  font-size: 30px;
+  overflow-wrap: anywhere;
+}
+.identity small {
+  color: #bbbdc5;
+  font-size: 16px;
+  letter-spacing: 0;
+}
+.identity > div {
+  gap: 7px;
+  flex-shrink: 0;
+}
+.app-shell .workstation-tab-bar {
+  max-width: 1100px;
+  margin: 0 auto 25px;
+  overflow-x: auto;
+}
+.brief {
+  padding: 22px 0 26px;
+}
+.brief h2 {
+  font-size: clamp(24px, 3vw, 35px);
+  margin: 28px 0 12px;
+}
+.brief p {
+  margin: 10px 0 24px;
+  max-width: none;
+}
+.year {
+  padding: 10px 0;
+  font-variant-numeric: tabular-nums;
+}
+.year > span {
+  min-width: 77px;
+}
+.year > div {
+  flex: 1;
+}
+.year > div > div {
+  height: 24px;
+  background: #f4b857;
+  border-radius: 3px;
+}
+.year strong {
+  width: 130px;
+  text-align: right;
+}
+.year a {
+  margin-left: 20px;
+}
+.brief details {
+  margin-top: 16px;
+}
+.fullReport > summary {
+  padding: 18px 0;
+  border-block: 1px solid #343439;
+  margin-bottom: 16px;
+}
+.research button:focus-visible,
+.brief button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid #ffc163;
+  outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  .lead {
+    display: block;
+    padding: 42px 0;
+  }
+  .filingArt {
+    display: none;
+  }
+  .shelf,
+  .identity,
+  .toolrow:has(.finder) {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .toolrow .finder {
+    width: 100%;
+  }
+  .finder {
+    gap: 6px;
+    padding-left: 9px;
+  }
+  .finder input {
+    font-size: 14px;
+  }
+  .finder > button {
+    padding: 10px;
+  }
+  .choices,
+  .identity > div {
+    gap: 3px;
+    flex-wrap: wrap;
+  }
+  .choices button,
+  .identity button {
+    padding: 8px;
+  }
+  .year {
+    gap: 7px;
+    font-size: 13px;
+    flex-wrap: wrap;
+  }
+  .year > span {
+    min-width: 55px;
+  }
+  .year strong {
+    width: auto;
+  }
+  .year a {
+    font-size: 12px;
+    margin-left: 0;
+  }
+  .year > div {
+    order: 4;
+    flex-basis: 100%;
+  }
+  .year > div > div {
+    height: 12px;
+  }
+  .home .quiet {
+    font-size: 12px;
+  }
+  .entry {
+    gap: 7px;
+  }
+  .entry b {
+    font-size: 14px;
+  }
+  .app-shell .workstation-tab-bar {
+    flex-wrap: wrap;
+  }
+  .app-shell .tab-button {
+    padding: 9px;
+    font-size: 13px;
+  }
+}
+@media print {
+  .toolrow,
+  .identity {
+    display: none;
+  }
+}
+
+.screening-coverage { margin: 1.5rem 0; padding: 1rem; line-height: 1.6; overflow-wrap: anywhere; }
+.screening-coverage summary { cursor: pointer; font-weight: 600; }
+.screening-coverage section { margin-top: 1rem; }
+.screening-coverage p { margin: .4rem 0; }
+.screening-coverage button { margin-inline-start: 1rem; }
+
+.version-picker {
+  display: flex;
+  gap: 8px 18px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 16px;
+  font-size: 14px;
+  color: #c5c5ce;
+  overflow-wrap: anywhere;
+}
+.version-picker select {
+  max-width: 100%;
+  border: 1px solid #494951;
+  border-radius: 6px;
+  padding: 7px;
+  color: inherit;
+  background: #25252c;
+}
+.version-picker summary { cursor: pointer; }
+.version-picker details[open] { flex-basis: 100%; }
