@@ -1,0 +1,166 @@
+{
+  "revision": "v1",
+  "date": "2026-12-23",
+  "mode": "live",
+  "prompt": "Answer each question using only the supplied evidence. Return JSON with just an answers array in question order. Use null for every unsupported answer. Never infer a missing amount. Each supported answer is an object with company, runId and current. Copy current exactly from points, including period, type and unrounded value. Only for a comparison, also include comparison with prior (a complete point) and direction (increased, decreased or unchanged). Do not include commentary, markdown or extra fields.",
+  "results": [
+    {
+      "provider": "gemini",
+      "planned": 3,
+      "summary": {
+        "requests": 3,
+        "errors": 1,
+        "correct": 6,
+        "attempted": 8,
+        "supported": 10,
+        "precision": 0.75,
+        "recall": 0.6,
+        "abstained": 2,
+        "unsupported": 5,
+        "complete": 0,
+        "latencyMs": 6302,
+        "totalTokens": null
+      },
+      "rows": [
+        {
+          "company": "NVDA",
+          "fingerprint": "e4e1064ef95992e7f02e9dd9d5a82de4536400742ac628fd4bd2f5471f07a898",
+          "stats": {
+            "provider": "gemini",
+            "requestedModel": "gemini-3.5-flash-lite",
+            "latencyMs": 2713,
+            "status": 200,
+            "actualModel": "gemini-3.5-flash-lite",
+            "promptTokens": 1878,
+            "candidatesTokens": 746,
+            "totalTokens": 2624
+          },
+          "supported": 4,
+          "attempted": 4,
+          "outcomes": [
+            "correct",
+            "rejected:schema",
+            "correct",
+            "correct",
+            "abstained"
+          ],
+          "briefAccepted": false,
+          "complete": false
+        },
+        {
+          "company": "INFY",
+          "fingerprint": "0132277f4d4e2b899e426ef7ef4c2303fb3e1be6753f8a86aa16a35c4318084a",
+          "stats": {
+            "provider": "gemini",
+            "requestedModel": "gemini-3.5-flash-lite",
+            "latencyMs": 2588,
+            "status": 200,
+            "actualModel": "gemini-3.5-flash-lite",
+            "promptTokens": 972,
+            "candidatesTokens": 750,
+            "totalTokens": 1722
+          },
+          "supported": 4,
+          "attempted": 4,
+          "outcomes": [
+            "correct",
+            "rejected:schema",
+            "correct",
+            "correct",
+            "abstained"
+          ],
+          "briefAccepted": false,
+          "complete": false
+        },
+        {
+          "company": "TCS",
+          "fingerprint": "12ed64e1f6e176baf7a0191c3dcf6b39a6e2d01ec50863b993fdea910097ae1d",
+          "stats": {
+            "provider": "gemini",
+            "requestedModel": "gemini-3.5-flash-lite",
+            "latencyMs": 1001,
+            "status": 503
+          },
+          "error": "http",
+          "supported": 2,
+          "attempted": 0,
+          "outcomes": [
+            "failure",
+            "failure",
+            "failure",
+            "failure",
+            "failure"
+          ],
+          "briefAccepted": false,
+          "complete": false
+        }
+      ]
+    },
+    {
+      "provider": "openai",
+      "planned": 3,
+      "summary": {
+        "requests": 2,
+        "errors": 2,
+        "correct": 0,
+        "attempted": 0,
+        "supported": 8,
+        "precision": null,
+        "recall": 0,
+        "abstained": 0,
+        "unsupported": 2,
+        "complete": 0,
+        "latencyMs": 8200,
+        "totalTokens": null
+      },
+      "rows": [
+        {
+          "company": "NVDA",
+          "fingerprint": "e4e1064ef95992e7f02e9dd9d5a82de4536400742ac628fd4bd2f5471f07a898",
+          "stats": {
+            "provider": "openai",
+            "requestedModel": "groq-compound-mini",
+            "latencyMs": 8126,
+            "status": 404
+          },
+          "error": "http",
+          "supported": 4,
+          "attempted": 0,
+          "outcomes": [
+            "failure",
+            "failure",
+            "failure",
+            "failure",
+            "failure"
+          ],
+          "briefAccepted": false,
+          "complete": false
+        },
+        {
+          "company": "INFY",
+          "fingerprint": "0132277f4d4e2b899e426ef7ef4c2303fb3e1be6753f8a86aa16a35c4318084a",
+          "stats": {
+            "provider": "openai",
+            "requestedModel": "groq-compound-mini",
+            "latencyMs": 74,
+            "status": 429
+          },
+          "error": "quota",
+          "supported": 4,
+          "attempted": 0,
+          "outcomes": [
+            "failure",
+            "failure",
+            "failure",
+            "failure",
+            "failure"
+          ],
+          "briefAccepted": false,
+          "complete": false
+        }
+      ],
+      "route": "proxy",
+      "host": "unifiedapi.duckdns.org"
+    }
+  ]
+}

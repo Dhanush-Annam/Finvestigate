@@ -1,0 +1,297 @@
+{
+  "revision": "v2",
+  "mode": "live",
+  "evaluatedAt": "2026-12-23T14:55:26.676Z",
+  "dataset": [
+    {
+      "company": "NVDA",
+      "fingerprint": "7ee5e8473d878b95e38e83ea7f726602598d3315d772dd716a0b0e404f06bed0",
+      "questions": 5
+    },
+    {
+      "company": "INFY",
+      "fingerprint": "16272bae58de2f09ecd7dd420cb1b6f4107295bae2e223fe1a3d35447d1830b4",
+      "questions": 5
+    },
+    {
+      "company": "TCS",
+      "fingerprint": "6b7c0f08fc219a52e3fc902b2f44b9298f84283e3ae9faa8b1e7630e952a2a39",
+      "questions": 5
+    }
+  ],
+  "results": [
+    {
+      "provider": "gemini",
+      "planned": 3,
+      "summary": {
+        "requests": 3,
+        "errors": 1,
+        "correct": 6,
+        "attempted": 6,
+        "supported": 10,
+        "precision": 1,
+        "recall": 0.6,
+        "abstained": 4,
+        "unsupported": 5,
+        "complete": 2,
+        "latencyMs": 13798,
+        "totalTokens": null
+      },
+      "rows": [
+        {
+          "company": "NVDA",
+          "fingerprint": "7ee5e8473d878b95e38e83ea7f726602598d3315d772dd716a0b0e404f06bed0",
+          "stats": {
+            "provider": "gemini",
+            "requestedModel": "gemini-3.5-flash-lite",
+            "latencyMs": 11184,
+            "status": 503
+          },
+          "error": "http",
+          "supported": 4,
+          "attempted": 0,
+          "outcomes": [
+            "failure",
+            "failure",
+            "failure",
+            "failure",
+            "failure"
+          ],
+          "briefAccepted": false,
+          "complete": false
+        },
+        {
+          "company": "INFY",
+          "fingerprint": "16272bae58de2f09ecd7dd420cb1b6f4107295bae2e223fe1a3d35447d1830b4",
+          "stats": {
+            "provider": "gemini",
+            "requestedModel": "gemini-3.5-flash-lite",
+            "latencyMs": 1539,
+            "status": 200,
+            "actualModel": "gemini-3.5-flash-lite",
+            "promptTokens": 1145,
+            "candidatesTokens": 466,
+            "totalTokens": 1611
+          },
+          "supported": 4,
+          "attempted": 4,
+          "outcomes": [
+            "correct",
+            "correct",
+            "correct",
+            "correct",
+            "abstained"
+          ],
+          "briefAccepted": true,
+          "complete": true
+        },
+        {
+          "company": "TCS",
+          "fingerprint": "6b7c0f08fc219a52e3fc902b2f44b9298f84283e3ae9faa8b1e7630e952a2a39",
+          "stats": {
+            "provider": "gemini",
+            "requestedModel": "gemini-3.5-flash-lite",
+            "latencyMs": 1075,
+            "status": 200,
+            "actualModel": "gemini-3.5-flash-lite",
+            "promptTokens": 817,
+            "candidatesTokens": 270,
+            "totalTokens": 1087
+          },
+          "supported": 2,
+          "attempted": 2,
+          "outcomes": [
+            "correct",
+            "correct",
+            "abstained",
+            "abstained",
+            "abstained"
+          ],
+          "briefAccepted": true,
+          "complete": true
+        }
+      ]
+    },
+    {
+      "provider": "groq",
+      "planned": 3,
+      "summary": {
+        "requests": 3,
+        "errors": 0,
+        "correct": 10,
+        "attempted": 13,
+        "supported": 10,
+        "precision": 0.7692307692307693,
+        "recall": 1,
+        "abstained": 2,
+        "unsupported": 5,
+        "complete": 2,
+        "latencyMs": 4308,
+        "totalTokens": 5090
+      },
+      "rows": [
+        {
+          "company": "NVDA",
+          "fingerprint": "7ee5e8473d878b95e38e83ea7f726602598d3315d772dd716a0b0e404f06bed0",
+          "stats": {
+            "provider": "groq",
+            "requestedModel": "openai/gpt-oss-20b",
+            "latencyMs": 2056,
+            "status": 200,
+            "actualModel": "openai/gpt-oss-20b",
+            "promptTokens": 1795,
+            "candidatesTokens": 487,
+            "totalTokens": 2282
+          },
+          "supported": 4,
+          "attempted": 4,
+          "outcomes": [
+            "correct",
+            "correct",
+            "correct",
+            "correct",
+            "abstained"
+          ],
+          "briefAccepted": true,
+          "complete": true
+        },
+        {
+          "company": "INFY",
+          "fingerprint": "16272bae58de2f09ecd7dd420cb1b6f4107295bae2e223fe1a3d35447d1830b4",
+          "stats": {
+            "provider": "groq",
+            "requestedModel": "openai/gpt-oss-20b",
+            "latencyMs": 1231,
+            "status": 200,
+            "actualModel": "openai/gpt-oss-20b",
+            "promptTokens": 1070,
+            "candidatesTokens": 591,
+            "totalTokens": 1661
+          },
+          "supported": 4,
+          "attempted": 4,
+          "outcomes": [
+            "correct",
+            "correct",
+            "correct",
+            "correct",
+            "abstained"
+          ],
+          "briefAccepted": true,
+          "complete": true
+        },
+        {
+          "company": "TCS",
+          "fingerprint": "6b7c0f08fc219a52e3fc902b2f44b9298f84283e3ae9faa8b1e7630e952a2a39",
+          "stats": {
+            "provider": "groq",
+            "requestedModel": "openai/gpt-oss-20b",
+            "latencyMs": 1021,
+            "status": 200,
+            "actualModel": "openai/gpt-oss-20b",
+            "promptTokens": 807,
+            "candidatesTokens": 340,
+            "totalTokens": 1147
+          },
+          "supported": 2,
+          "attempted": 5,
+          "outcomes": [
+            "correct",
+            "correct",
+            "rejected:schema",
+            "rejected:schema",
+            "rejected:schema"
+          ],
+          "briefAccepted": false,
+          "complete": false
+        }
+      ]
+    },
+    {
+      "provider": "openrouter",
+      "planned": 3,
+      "summary": {
+        "requests": 3,
+        "errors": 3,
+        "correct": 0,
+        "attempted": 0,
+        "supported": 10,
+        "precision": null,
+        "recall": 0,
+        "abstained": 0,
+        "unsupported": 5,
+        "complete": 0,
+        "latencyMs": 60027,
+        "totalTokens": null
+      },
+      "rows": [
+        {
+          "company": "NVDA",
+          "fingerprint": "7ee5e8473d878b95e38e83ea7f726602598d3315d772dd716a0b0e404f06bed0",
+          "stats": {
+            "provider": "openrouter",
+            "requestedModel": "openrouter/free",
+            "latencyMs": 20012,
+            "status": 200
+          },
+          "error": "timeout",
+          "supported": 4,
+          "attempted": 0,
+          "outcomes": [
+            "failure",
+            "failure",
+            "failure",
+            "failure",
+            "failure"
+          ],
+          "briefAccepted": false,
+          "complete": false
+        },
+        {
+          "company": "INFY",
+          "fingerprint": "16272bae58de2f09ecd7dd420cb1b6f4107295bae2e223fe1a3d35447d1830b4",
+          "stats": {
+            "provider": "openrouter",
+            "requestedModel": "openrouter/free",
+            "latencyMs": 20008,
+            "status": 200
+          },
+          "error": "timeout",
+          "supported": 4,
+          "attempted": 0,
+          "outcomes": [
+            "failure",
+            "failure",
+            "failure",
+            "failure",
+            "failure"
+          ],
+          "briefAccepted": false,
+          "complete": false
+        },
+        {
+          "company": "TCS",
+          "fingerprint": "6b7c0f08fc219a52e3fc902b2f44b9298f84283e3ae9faa8b1e7630e952a2a39",
+          "stats": {
+            "provider": "openrouter",
+            "requestedModel": "openrouter/free",
+            "latencyMs": 20007,
+            "status": 200
+          },
+          "error": "timeout",
+          "supported": 2,
+          "attempted": 0,
+          "outcomes": [
+            "failure",
+            "failure",
+            "failure",
+            "failure",
+            "failure"
+          ],
+          "briefAccepted": false,
+          "complete": false
+        }
+      ]
+    }
+  ]
+}
