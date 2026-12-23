@@ -1,44 +1,24 @@
-# Stage 1: Build Frontend SPA and Backend API
-FROM node:22-alpine AS builder
-
+FROM node:22-bookworm-slim AS builder
 WORKDIR /app
-
-# Install build dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY package*.json tsconfig*.json vite.config.ts ./
-RUN npm ci
-
-# Copy source code and assets
+RUN npm ci --no-audit --no-fund
 COPY src/ ./src/
 COPY index.html ./
-COPY data/ ./data/
+RUN npm run build:all && npm prune --omit=dev --no-audit --no-fund
 
-# Build client SPA and backend TypeScript
-RUN npm run build
-RUN npm run build:api
-
-# Stage 2: Production Runtime
-FROM node:22-alpine AS runner
-
+FROM node:22-bookworm-slim
 WORKDIR /app
-
-ENV NODE_ENV=production
-ENV PORT=3001
-
-# Install only production dependencies
-COPY package*.json ./
-RUN npm ci --omit=dev && npm cache clean --force
-
-# Copy compiled artifacts from builder
+ENV NODE_ENV=production PORT=3001 SQLITE_PATH=/app/storage/finvestigate.db
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server-dist ./server-dist
-COPY --from=builder /app/data ./data
-
-# Use unprivileged node user
+COPY package.json ./
+COPY data/raw/*-companyfacts.json ./data/raw/
+RUN mkdir -p /app/storage /app/data/cache && chown node:node /app/storage /app/data/cache
+VOLUME ["/app/storage"]
 USER node
-
 EXPOSE 3001
-
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:3001/health || exit 1
-
-CMD ["node", "server-dist/server/api/server.js"]
+  CMD node -e "fetch('http://127.0.0.1:3001/api/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node","server-dist/server/api/server.js"]

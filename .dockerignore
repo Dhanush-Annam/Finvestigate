@@ -1,12 +1,14 @@
-node_modules
-dist
-server-dist
-.git
-.github
-.env
-.env.local
-.DS_Store
-*.log
-data/cache
-tests
-docs
+# Restrict the Docker context to build inputs and pinned filings.
+*
+!package.json
+!package-lock.json
+!tsconfig*.json
+!vite.config.ts
+!index.html
+!src/
+!src/**
+!data/
+data/*
+!data/raw/
+data/raw/*
+!data/raw/*-companyfacts.json

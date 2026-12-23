@@ -5,10 +5,12 @@
   "regions": ["bom1"],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api" },
+    { "source": "/company/(.*)", "destination": "/index.html" },
     { "source": "/health", "destination": "/api" }
   ],
   "functions": {
     "api/**": {
+      "includeFiles": "data/raw/*-companyfacts.json",
       "maxDuration": 60,
       "memory": 1024
     }

@@ -1,13 +1,14 @@
 {
   "name": "finvestigate",
-  "version": "0.1.0",
+  "version": "2.0.0-rc.1",
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=18.0.0",
+    "node": ">=22.12.0",
     "npm": ">=9.0.0"
   },
   "scripts": {
+    "dev": "vite",
     "dev:api": "tsx watch src/server/api/server.ts",
     "dev:web": "vite",
     "build": "tsc --noEmit && vite build",
@@ -17,9 +18,12 @@
     "build:all": "npm run build && npm run build:api",
     "typecheck": "tsc --noEmit",
     "start": "npm run build:api && node server-dist/server/api/server.js",
-    "test": "vitest run",
+    "test": "vitest run --exclude \"scratch/**\" --maxWorkers=4",
     "test:watch": "vitest",
     "test:e2e": "tsx scripts/verify-prod-e2e.ts",
+    "check:brief": "tsx scripts/check-brief.ts",
+    "evaluate:providers": "tsx scripts/evaluate-providers.ts",
+    "benchmark:release": "tsx scripts/benchmark-release.ts",
     "benchmark:llm": "tsx scripts/benchmark.ts"
   },
   "dependencies": {
