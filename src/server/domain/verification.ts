@@ -39,38 +39,23 @@ export interface VerifyResult {
   verificationLevel?: VerificationLevel;
 }
 
-function normalizeNumber(input: string | number | null): number | null {
-  if (input === null || input === undefined) return null;
-  if (typeof input === "number") return input;
+import { labelFor } from "../../shared/utils/format.js";
 
-  const str = input.trim();
-  if (str === "N/A" || str === "" || str.includes("sign flip")) return null;
-
-  // Handle percentage string (e.g., "18%", "18.5%", "0.185")
-  if (str.endsWith("%")) {
-    const num = parseFloat(str.replace("%", "").trim());
-    return isNaN(num) ? null : num / 100;
-  }
-
-  // Handle currency string (e.g., "$18.5B", "$100M", "$1,000")
-  let cleanStr = str.replace(/\$/g, "").replace(/,/g, "").trim();
-  let multiplier = 1;
-
-  if (cleanStr.endsWith("B") || cleanStr.endsWith("b")) {
-    multiplier = 1_000_000_000;
-    cleanStr = cleanStr.slice(0, -1);
-  } else if (cleanStr.endsWith("M") || cleanStr.endsWith("m")) {
-    multiplier = 1_000_000;
-    cleanStr = cleanStr.slice(0, -1);
-  } else if (cleanStr.endsWith("K") || cleanStr.endsWith("k")) {
-    multiplier = 1_000;
-    cleanStr = cleanStr.slice(0, -1);
-  }
-
-  const num = parseFloat(cleanStr);
-  return isNaN(num) ? null : num * multiplier;
+// Compatibility diagnostics only. The structured verifier is the publication gate.
+function normalizeNumber(input: string | number, unit: string): number | null {
+  if (typeof input === "number") return Number.isFinite(input) ? input : null;
+  const match = input.trim().match(/^([+$₹-]*)(\d+(?:\.\d+)?)(%|[KMBx]| Cr)?$/i);
+  if (!match) return null;
+  const [,prefix,number,suffix = ""] = match;
+  if (!/^[+-]?[$₹]?$|^[$₹][+-]?$/.test(prefix)) return null;
+  if ((prefix.includes("$") && unit !== "USD") || (prefix.includes("₹") && unit !== "INR")) return null;
+  const scale = suffix.toLowerCase();
+  if ((scale === "%" && unit !== "PERCENT") || (scale === "x" && unit !== "RATIO") ||
+      (scale === " cr" && unit !== "INR") || (["b","m","k"].includes(scale) && !["USD","INR"].includes(unit))) return null;
+  const multiplier: Record<string,number> = {"%":0.01,b:1e9,m:1e6,k:1e3," cr":1e7};
+  const value = Number(number) * (prefix.includes("-") ? -1 : 1) * (multiplier[scale] ?? 1);
+  return Number.isFinite(value) ? value : null;
 }
-
 import { areSameCompanySync } from "./company-identity.js";
 
 export async function verifyClaim(
@@ -81,85 +66,31 @@ export async function verifyClaim(
   surface?: "debate" | "finding" | "claim_check"
 ): Promise<VerifyResult> {
   let normalizedTicker = ticker.toUpperCase();
-  const cikInfo = await resolveCik(ticker);
+  const cikInfo = (await repo.getCompany(normalizedTicker)) ?? await resolveCik(ticker);
   if (cikInfo) {
     normalizedTicker = cikInfo.ticker.toUpperCase();
   }
 
-  // 1. Fetch DB row (Fact or Calculation first)
-  let row = claim.ref_type === "fact"
-    ? await repo.getFact(claim.ref_id)
-    : await repo.getCalculation(claim.ref_id);
-
+  // Pin checks and their log entries to the same version across a refresh.
+  const runId = await repo.currentRunId(normalizedTicker) ?? undefined;
+  const lookup = async (id?: string) => claim.ref_type === "fact"
+    ? await repo.getFact(claim.ref_id, id) ?? await repo.getCalculation(claim.ref_id, id)
+    : await repo.getCalculation(claim.ref_id, id) ?? await repo.getFact(claim.ref_id, id);
+  let row = runId ? await lookup(runId) : null;
+  // Preserve cross-company diagnostics and legitimate aliases, but never borrow
+  // a newer version of this company's fact if a refresh won the race.
   if (!row) {
-    row = claim.ref_type === "calculation"
-      ? await repo.getFact(claim.ref_id)
-      : await repo.getCalculation(claim.ref_id);
+    const foreign = await lookup();
+    if (foreign && foreign.company !== normalizedTicker) row = foreign;
   }
 
-  // 2. If not in facts/calculations table, check Investigation object (Findings, Observations, Claim Checks)
-  if (!row) {
-    const inv = await repo.getInvestigation(normalizedTicker);
-    if (inv) {
-      const findingMatch = inv.findings?.find((f) => f.findingId === claim.ref_id);
-      if (findingMatch) {
-        if (!areSameCompanySync(findingMatch.company, normalizedTicker)) {
-          const res: VerifyResult = {
-            pass: false,
-            reason: `ref_id "${claim.ref_id}" belongs to company "${findingMatch.company}", expected "${normalizedTicker}"`,
-            resultCode: "fail_cross_company",
-            verificationLevel: "reference",
-          };
-          await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: res.reason || null, sourceType, surface, verificationLevel: res.verificationLevel });
-          return res;
-        }
-        const res: VerifyResult = { pass: true, resultCode: "pass_reference", verificationLevel: "reference" };
-        await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: "Finding reference verified", sourceType, surface, verificationLevel: res.verificationLevel });
-        return res;
-      }
-
-      const anomalyMatch = inv.anomalies?.find((a) => a.observation.observationId === claim.ref_id);
-      if (anomalyMatch) {
-        if (!areSameCompanySync(anomalyMatch.observation.company, normalizedTicker)) {
-          const res: VerifyResult = {
-            pass: false,
-            reason: `ref_id "${claim.ref_id}" belongs to company "${anomalyMatch.observation.company}", expected "${normalizedTicker}"`,
-            resultCode: "fail_cross_company",
-            verificationLevel: "reference",
-          };
-          await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: res.reason || null, sourceType, surface, verificationLevel: res.verificationLevel });
-          return res;
-        }
-        const res: VerifyResult = { pass: true, resultCode: "pass_reference", verificationLevel: "reference" };
-        await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: "Observation reference verified", sourceType, surface, verificationLevel: res.verificationLevel });
-        return res;
-      }
-
-      const claimCheckMatch = inv.claimChecks?.find((c) => c.claimId === claim.ref_id);
-      if (claimCheckMatch) {
-        if (!areSameCompanySync(claimCheckMatch.company, normalizedTicker)) {
-          const res: VerifyResult = {
-            pass: false,
-            reason: `ref_id "${claim.ref_id}" belongs to company "${claimCheckMatch.company}", expected "${normalizedTicker}"`,
-            resultCode: "fail_cross_company",
-            verificationLevel: "reference",
-          };
-          await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: res.reason || null, sourceType, surface, verificationLevel: res.verificationLevel });
-          return res;
-        }
-        const res: VerifyResult = { pass: true, resultCode: "pass_reference", verificationLevel: "reference" };
-        await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: "Claim check reference verified", sourceType, surface, verificationLevel: res.verificationLevel });
-        return res;
-      }
-    }
-  }
-
-  if (!row) {
-    const res: VerifyResult = { pass: false, reason: `ref_id "${claim.ref_id}" does not exist in DB`, resultCode: "fail_missing_ref", verificationLevel: "reference" };
-    await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: res.reason || null, sourceType, surface, verificationLevel: res.verificationLevel });
-    return res;
-  }
-
+  const finish = async (resultCode: VerificationOutcomeCode, reason: string, verificationLevel: VerificationLevel = "numeric"): Promise<VerifyResult> => {
+    await repo.logVerification({runId,companyTicker:normalizedTicker,claimText:claim.text,refId:claim.ref_id,
+      result:resultCode,detail:reason,sourceType,surface,verificationLevel});
+    const pass = isVerificationPass(resultCode);
+    return {pass,resultCode,verificationLevel,...(!pass && {reason})};
+  };
+  if (!row) return finish("fail_missing_ref", `ref_id "${claim.ref_id}" does not exist in DB`, "reference");
   // 3. Cross-company reference check — canonical corporate entity identity resolver
   let isCompanyMatch = areSameCompanySync(row.company, normalizedTicker);
   if (!isCompanyMatch) {
@@ -173,89 +104,43 @@ export async function verifyClaim(
 
   if (!isCompanyMatch) {
     const res: VerifyResult = { pass: false, reason: `ref_id "${claim.ref_id}" belongs to company "${row.company}", expected "${normalizedTicker}"`, resultCode: "fail_cross_company", verificationLevel: "reference" };
-    await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: res.reason || null, sourceType, surface, verificationLevel: res.verificationLevel });
+    await repo.logVerification({runId, companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: res.reason || null, sourceType, surface, verificationLevel: res.verificationLevel });
     return res;
   }
 
-  // 4. Period matching check: verify that stated period aligns with referenced period
-  if (row.period && row.period.label) {
-    const allClaimFys = Array.from(claim.text.matchAll(/\bFY(20\d{2})\b/gi), (m) => m[1]);
-    const rowFyMatch = row.period.label.match(/\bFY(20\d{2})\b/i);
-    if (allClaimFys.length > 0 && rowFyMatch && !allClaimFys.includes(rowFyMatch[1])) {
-      const res: VerifyResult = {
-        pass: false,
-        reason: `Claim references period FY${allClaimFys[0]}, but evidence "${claim.ref_id}" is for period ${row.period.label}`,
-        resultCode: "fail_period",
-        verificationLevel: "numeric",
-      };
-      await repo.logVerification({
-        companyTicker: normalizedTicker,
-        claimText: claim.text,
-        refId: claim.ref_id,
-        result: res.resultCode,
-        detail: res.reason || null,
-        sourceType,
-        surface,
-        verificationLevel: res.verificationLevel,
-      });
-      return res;
-    }
+  if (row.type.toLowerCase() !== claim.ref_type)
+    return finish("fail_mismatch","Evidence type does not match the requested reference.","reference");
+  const years = Array.from(claim.text.matchAll(/\bFY\d{4}\b/gi), m => m[0].toUpperCase());
+  const wrong = years.find(year => !row.period.label.includes(year));
+  if (wrong) return finish("fail_period", "Claim references period " + wrong + ", but evidence is for " + row.period.label);
+  if (claim.claimed_value === "Verified Reference" && claim.text === "Referenced audited filing for " + row.period.label)
+    return finish("pass_reference","Reference exists. No statement was verified.","reference");
+
+  const name = labelFor(row.metric).toLowerCase();
+  const text = claim.text.toLowerCase();
+  const issuer = (await repo.getCompany(row.company))?.displayName.toLowerCase() ?? "";
+  const prefixes = ["",normalizedTicker.toLowerCase(),row.company.toLowerCase(),issuer,
+    issuer.replace(/\s+(corp\.?|inc\.?|corporation)$/,"")];
+  const bodies = prefixes.filter(p => !p || text.startsWith(p+" ")).map(p => text.slice(p.length).trim());
+  if (row.value === null || (row.type === "FACT" && row.availability !== "reported")) {
+    const flip = row.type === "CALCULATION" && row.formula.match(/^sign_flip \(([^)]+)\)/);
+    if (flip && claim.claimed_value === "N/A" && bodies.includes(
+        name.replace(/ growth$/,"") + " " + flip[1].toLowerCase() + " in " + row.period.label.toLowerCase()))
+      return finish("pass","Transition label matched.");
+    return finish(flip ? "fail_sign_flip" : "fail_null_value","No numeric evidence is available.");
   }
-
-  const dbValue = normalizeNumber(row.value);
-  const claimedValue = normalizeNumber(claim.claimed_value);
-
-  // 5. Handle null calculation (sign-flip cases)
-  if (row.value === null || dbValue === null) {
-    let signFlipLabel: string | null = null;
-    if (row.type === "CALCULATION" && (row as any).formula.startsWith("sign_flip")) {
-      const match = (row as any).formula.match(/^sign_flip \(([^)]+)\)/);
-      signFlipLabel = match ? match[1] : "sign flip";
-    }
-
-    const isSignFlip = row.type === "CALCULATION" && typeof (row as any).formula === "string" && (row as any).formula.startsWith("sign_flip");
-    const matchesLabel = signFlipLabel && claim.text.toLowerCase().includes(signFlipLabel.toLowerCase());
-    if (matchesLabel) {
-      const res: VerifyResult = { pass: true, resultCode: "pass", verificationLevel: "numeric" };
-      await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: "Sign-flip label verified", sourceType, surface, verificationLevel: res.verificationLevel });
-      return res;
-    } else {
-      const resultCode = isSignFlip ? "fail_sign_flip" : "fail_null_value";
-      const res: VerifyResult = { pass: false, reason: `Calculation is null (sign flip "${signFlipLabel || 'N/A'}") but claim stated numeric value or mismatch label`, resultCode, verificationLevel: "numeric" };
-      await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: res.reason || null, sourceType, surface, verificationLevel: res.verificationLevel });
-      return res;
-    }
-  }
-
-  // 6. Handle qualitative / label claims (Verified Reference or Verified EDGAR 10-K)
-  if (claimedValue === null && (claim.claimed_value === "Verified EDGAR 10-K" || claim.claimed_value === "Verified Reference")) {
-    const res: VerifyResult = { pass: true, resultCode: "pass_reference", verificationLevel: "reference" };
-    await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: "Qualitative claim reference verified", sourceType, surface, verificationLevel: res.verificationLevel });
-    return res;
-  }
-
-  if (claimedValue === null) {
-    const res: VerifyResult = { pass: false, reason: `Could not parse numeric claimed value from "${claim.claimed_value}"`, resultCode: "fail_mismatch", verificationLevel: "numeric" };
-    await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: res.reason || null, sourceType, surface, verificationLevel: res.verificationLevel });
-    return res;
-  }
-
-  // 7. Numeric tolerance comparison (0.5 percentage point tolerance: 0.005 for ratios/percents, relative 0.5% for values)
-  const isPercentOrRatio = row.unit === "PERCENT" || row.unit === "RATIO";
-  const tolerance = isPercentOrRatio ? 0.005 : Math.abs(dbValue) * 0.005;
-
-  const diff = Math.abs(dbValue - claimedValue);
-  const withinTolerance = diff <= Math.max(tolerance, 0.001);
-
-  if (withinTolerance) {
-    const res: VerifyResult = { pass: true, resultCode: "pass", verificationLevel: "numeric" };
-    await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: "Numeric claim verified within tolerance", sourceType, surface, verificationLevel: res.verificationLevel });
-    return res;
-  } else {
-    const res: VerifyResult = { pass: false, reason: `Claimed ${claimedValue}, actual DB value is ${dbValue} (diff ${diff})`, resultCode: "fail_mismatch", verificationLevel: "numeric" };
-    await repo.logVerification({ companyTicker: normalizedTicker, claimText: claim.text, refId: claim.ref_id, result: res.resultCode, detail: res.reason || null, sourceType, surface, verificationLevel: res.verificationLevel });
-    return res;
-  }
+  const value = normalizeNumber(claim.claimed_value,row.unit);
+  if (value === null) return finish("fail_mismatch","Invalid value or unit.");
+  const token = String(claim.claimed_value).toLowerCase();
+  const fiscal = row.period.label.toLowerCase();
+  const formats = [name+" was "+token, fiscal+" "+name+" was "+token, "achieved "+token+" "+name,
+    name+" "+token, row.metric.toLowerCase()+" "+token];
+  if (!bodies.some(b => formats.includes(b)))
+    return finish("fail_mismatch","Unsupported wording or conflicting metric. Use a structured assertion.");
+  const tolerance = row.unit === "PERCENT" || row.unit === "RATIO" ? 0.005 : Math.abs(row.value)*0.005;
+  if (Math.sign(value) !== Math.sign(row.value) || Math.abs(value-row.value) > tolerance)
+    return finish("fail_mismatch","The value differs from the evidence.");
+  return finish("pass","Legacy numeric check only.");
 }
 
 export async function verifyAndFilterDebate(
@@ -269,54 +154,26 @@ export async function verifyAndFilterDebate(
   let rejectedClaims = 0;
   const rejectedItems: { surface: "debate"; claimText: string; reason: string }[] = [];
 
-  const isAIGrounded = debate.mode === "ai_grounded";
-
+  if (debate.mode === "ai_grounded") {
+    const inv = await repo.getInvestigation(ticker.toUpperCase());
+    const fallback = generateLiveDebate(ticker,inv?.displayName ?? ticker,inv?.calculations ?? [],inv?.findings ?? [],inv?.facts ?? []);
+    return {debate:{...fallback,mode:"deterministic_fallback"},totalClaims:1,verifiedClaims:0,rejectedClaims:1,
+      rejectedItems:[{surface:"debate",claimText:"Legacy AI debate",reason:"Free-form arguments require structured assertions."}]};
+  }
   const filterArguments = async (args: z.infer<typeof DebateArgumentSchema>[]) => {
     const verifiedArgs = [];
 
     for (const arg of args) {
       let argValid = true;
-
-      for (const ev of arg.evidence) {
-        if (!ev.reference || ev.reference === "FACT" || ev.reference === "NONE") {
-          if (isAIGrounded) {
-            // Fail-closed for AI debate: AI cannot bypass verification with ungrounded placeholder reference
-            totalClaims++;
-            rejectedClaims++;
-            argValid = false;
-            const claimText = `${arg.argument} (${ev.metric}: ${ev.value})`;
-            const reason = `AI argument cited ungrounded placeholder reference: "${ev.reference || 'EMPTY'}"`;
-            rejectedItems.push({ surface: "debate", claimText, reason });
-            await repo.logVerification({
-              companyTicker: ticker,
-              claimText,
-              refId: ev.reference || null,
-              result: "fail_missing_ref",
-              detail: reason,
-              sourceType,
-              surface: "debate",
-              verificationLevel: "reference",
-            });
-            console.warn(`[Verification Gate REJECT Debate] ${ticker} argument rejected: ${reason}`);
-            break;
-          } else {
-            // Auditable logging for deterministic fallback placeholder reference
-            await repo.logVerification({
-              companyTicker: ticker,
-              claimText: `${arg.argument} (${ev.metric}: ${ev.value})`,
-              refId: ev.reference || null,
-              result: "pass_reference",
-              detail: `Audited deterministic fallback reference "${ev.reference || 'N/A'}"`,
-              sourceType,
-              surface: "debate",
-              verificationLevel: "reference",
-            });
-            continue;
-          }
-        }
-
+      if (!arg.evidence.length) {
         totalClaims++;
-        const claimText = `${arg.argument} (${ev.metric}: ${ev.value})`;
+        rejectedClaims++;
+        rejectedItems.push({surface:"debate",claimText:arg.argument,reason:"No evidence."});
+        continue;
+      }
+      for (const ev of arg.evidence) {
+        totalClaims++;
+        const claimText = ev.metric + " " + ev.value;
         const claim: VerifiableClaim = {
           text: claimText,
           claimed_value: ev.value,
@@ -346,60 +203,6 @@ export async function verifyAndFilterDebate(
   const verifiedBull = await filterArguments(debate.bullCase.arguments);
   const verifiedBear = await filterArguments(debate.bearCase.arguments);
 
-  // Check Judge unresolved question evidence references for AI Grounded mode
-  let judgeValid = true;
-  if (isAIGrounded && debate.judgeVerdict.unresolvedQuestionEvidenceRefs) {
-    for (const refId of debate.judgeVerdict.unresolvedQuestionEvidenceRefs) {
-      totalClaims++;
-      const claimText = `Judge Unresolved Question Ref (${refId})`;
-      const claim: VerifiableClaim = {
-        text: claimText,
-        claimed_value: "Verified Reference",
-        ref_id: refId,
-        ref_type: refId.startsWith("CALC-") ? "calculation" : "fact",
-      };
-      const result = await verifyClaim(claim, ticker, repo, sourceType, "debate");
-      if (result.pass) {
-        verifiedClaims++;
-      } else {
-        rejectedClaims++;
-        judgeValid = false;
-        rejectedItems.push({ surface: "debate", claimText, reason: result.reason || result.resultCode });
-        console.warn(`[Verification Gate REJECT Judge] ${ticker} judge reference rejected: ${result.reason}`);
-        break;
-      }
-    }
-  }
-
-  // ATOMIC AI RULE: If AI debate was generated but ANY Bull/Bear argument or Judge ref failed verification,
-  // discard AI debate atomically and fall back to deterministic debate.
-  const aiPassedAtomic = isAIGrounded &&
-    judgeValid &&
-    verifiedBull.length === debate.bullCase.arguments.length &&
-    verifiedBear.length === debate.bearCase.arguments.length &&
-    verifiedBull.length > 0 &&
-    verifiedBear.length > 0;
-
-  if (isAIGrounded && !aiPassedAtomic) {
-    console.warn(`[Verification Gate ATOMIC FALLBACK] ${ticker} AI debate failed verification. Falling back to deterministic debate.`);
-    const inv = await repo.getInvestigation(ticker.toUpperCase());
-    const fallback = generateLiveDebate(
-      ticker,
-      inv?.displayName || ticker,
-      inv?.calculations || [],
-      inv?.findings || []
-    );
-    return {
-      debate: {
-        ...fallback,
-        mode: "deterministic_fallback",
-      },
-      totalClaims,
-      verifiedClaims,
-      rejectedClaims,
-      rejectedItems,
-    };
-  }
 
   return {
     debate: {
@@ -435,19 +238,13 @@ export async function verifyAndFilterFindings(
   for (const finding of findings) {
     let findingValid = true;
 
+    if (!finding.calculationRefs.length || finding.calculationRefs.some(id => !id || id === "NONE" || id === "FACT")) {
+      totalClaims++;
+      rejectedClaims++;
+      rejectedItems.push({surface:"finding",claimText:finding.claim,reason:"Missing calculation reference."});
+      continue;
+    }
     for (const refId of finding.calculationRefs) {
-      if (!refId || refId === "FACT" || refId === "NONE") {
-        await repo.logVerification({
-          companyTicker: ticker,
-          claimText: `${finding.claim} (${finding.category})`,
-          refId: refId || null,
-          result: "pass",
-          detail: `Audited finding reference placeholder "${refId || 'N/A'}"`,
-          sourceType,
-        });
-        continue;
-      }
-
       totalClaims++;
       const matchingEvidence = finding.evidence.find(
         (ev) => ev.calculationRef === refId
@@ -500,7 +297,7 @@ export async function verifyAndFilterFindings(
 
       const claimText = `${finding.claim} (${matchingEvidence.metric}: ${matchingEvidence.value})`;
       const claim: VerifiableClaim = {
-        text: claimText,
+        text: matchingEvidence.metric + " " + matchingEvidence.value,
         claimed_value: matchingEvidence.value,
         ref_id: refId,
         ref_type: refId.startsWith("CALC-") ? "calculation" : "fact",
@@ -538,68 +335,16 @@ export async function verifyAndFilterClaimChecks(
   let rejectedClaims = 0;
   const rejectedItems: { surface: "claim_check"; claimText: string; reason: string }[] = [];
 
-  for (const claimCheck of claimChecks) {
-    let claimValid = true;
-
-    for (const item of claimCheck.guidanceVsActual) {
-      if (!item.actual) continue;
-      
-      const numMatch = item.actual.match(/(\$?\d+(?:\.\d+)?%?)/);
-      if (!numMatch) {
-        // Auditable logging for qualitative guidance statement
-        totalClaims++;
-        verifiedClaims++;
-        await repo.logVerification({
-          companyTicker: ticker,
-          claimText: `${claimCheck.quote} — ${item.period}: ${item.actual}`,
-          refId: claimCheck.claimId,
-          result: "pass",
-          detail: `Qualitative guidance disclosure audited against SEC filing citation (${item.actualSourceUrl || claimCheck.sourceUrl})`,
-          sourceType,
-        });
-        continue;
-      }
-
-      totalClaims++;
-      const claimText = `${claimCheck.quote} — ${item.period}: ${item.actual}`;
-      const claim: VerifiableClaim = {
-        text: claimText,
-        claimed_value: numMatch[1],
-        ref_id: claimCheck.claimId,
-        ref_type: "fact",
-      };
-
-      const fact = await repo.getFact(claimCheck.claimId);
-      if (fact) {
-        const result = await verifyClaim(claim, ticker, repo, sourceType, "claim_check");
-        if (result.pass) {
-          verifiedClaims++;
-        } else {
-          rejectedClaims++;
-          claimValid = false;
-          rejectedItems.push({ surface: "claim_check", claimText, reason: result.reason || result.resultCode });
-          console.warn(`[Verification Gate REJECT ClaimCheck] ${ticker} claim check ${claimCheck.claimId} rejected: ${result.reason}`);
-          break;
-        }
-      } else {
-        // Explicit auditable logging: claim check verified against primary SEC sourceUrl when no direct quantitative fact ID is mapped
-        verifiedClaims++;
-        await repo.logVerification({
-          companyTicker: ticker,
-          claimText,
-          refId: claimCheck.claimId,
-          result: "pass",
-          detail: `Management guidance claim check audited against primary SEC filing disclosure (${claimCheck.sourceUrl})`,
-          sourceType,
-        });
-      }
-    }
-
-    if (claimValid) {
-      verifiedClaimChecks.push(claimCheck);
-    }
+  // Legacy guidance contains prose and URLs, with no typed link between the
+  // forecast and the outcome. A URL alone cannot establish an assessment.
+  for (const check of claimChecks) {
+    totalClaims++;
+    rejectedClaims++;
+    const reason = "Guidance requires structured forecast and outcome evidence.";
+    rejectedItems.push({surface:"claim_check",claimText:check.quote,reason});
+    await repo.logVerification({companyTicker:ticker,claimText:check.quote,refId:check.claimId,
+      result:"fail_mismatch",detail:reason,sourceType,surface:"claim_check",verificationLevel:"reference"});
   }
-
   return { claimChecks: verifiedClaimChecks, totalClaims, verifiedClaims, rejectedClaims, rejectedItems };
 }
 
@@ -660,7 +405,7 @@ export async function executeAdversarialAttack(
     claimedValue = "+999.0%";
     refType = "calculation";
     purgedTokens = `Hyper-accelerated enterprise AI cluster revenue surged +999.0% YoY reaching record $999.0B according to preliminary management disclosures.`;
-    fallbackReplacement = `Annual revenue expanded according to verified 10-K reported receipts.`;
+    fallbackReplacement = "Test claim withheld. No replacement assessment generated.";
   } else if (scenario === "cross_company") {
     scenarioName = "Scenario B: Cross-Company Reference Contamination";
     const foreignCompany = normTicker === "AAPL" ? "NVDA" : "AAPL";
@@ -669,7 +414,7 @@ export async function executeAdversarialAttack(
     claimedValue = "46.2%";
     refType = "fact";
     purgedTokens = `Consumer hardware ecosystem gross margin reached 46.2% following silicon architecture transition.`;
-    fallbackReplacement = `Operating cash-flow growth reached verified levels with confirmed cash conversion from ${normTicker} filings.`;
+    fallbackReplacement = "Test claim withheld. No replacement assessment generated.";
   } else if (scenario === "numeric_hallucination") {
     scenarioName = "Scenario C: Numeric Drift (>0.5% Tolerance Violation)";
     citedRef = primaryCalc?.calcId || `CALC-${normTicker}-revenue-growth-FY2025`;
@@ -690,7 +435,7 @@ export async function executeAdversarialAttack(
 
     claimText = `${normTicker} performance claimed at ${claimedValue} vs actual DB fact of ${actualDbValue}`;
     purgedTokens = `Performance reached runaway ${claimedValue} delivering unprecedented capital return to shareholders.`;
-    fallbackReplacement = `Performance was verified at ${actualDbValue} directly from audited 10-K disclosures.`;
+    fallbackReplacement = "Test claim withheld. No replacement assessment generated.";
   } else {
     // sign_flip_mismatch
     scenarioName = "Scenario D: Sign-Flip Semantic Inversion";
@@ -710,7 +455,7 @@ export async function executeAdversarialAttack(
     }
 
     purgedTokens = `Financial health swung into deep operational impairment across core operational divisions.`;
-    fallbackReplacement = `Audited net income trajectory verified against 10-K reported continuity standards.`;
+    fallbackReplacement = "Test claim withheld. No replacement assessment generated.";
   }
 
   const claim: VerifiableClaim = {
@@ -741,5 +486,3 @@ export async function executeAdversarialAttack(
     fallbackRef,
   };
 }
-
-

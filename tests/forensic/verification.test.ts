@@ -6,7 +6,7 @@ import type { Debate } from "../../src/shared/types/index.js";
 import { resolve } from "node:path";
 import { unlink } from "node:fs/promises";
 
-describe("Phase 3 — LLM Automated Citation Verification Gate", () => {
+describe("LLM Automated Citation Verification Gate", () => {
   let adapter: SqliteAdapter;
   const testDbPath = resolve(process.cwd(), "data", "test_verification.db");
 
@@ -91,7 +91,7 @@ describe("Phase 3 — LLM Automated Citation Verification Gate", () => {
     // Add dummy sign-flip calculation
     (adapter as any).db.prepare(`
       INSERT INTO calculations (calc_id, run_id, company_ticker, metric, period_label, period_end_date, period_kind, formula, input_fact_ids, value, sign_flip_label, unit, type)
-      VALUES ('CALC-NVDA-SIGNFLIP', 'run-nvda-seed', 'NVDA', 'netIncome_growth_yoy', 'FY2026', '2026-01-25', 'annual', 'sign_flip (turned profitable)', '[]', NULL, 'turned profitable', 'PERCENT', 'CALCULATION')
+      VALUES ('CALC-NVDA-SIGNFLIP', 'filing-v4-NVDA', 'NVDA', 'netIncome_growth_yoy', 'FY2026', '2026-01-25', 'annual', 'sign_flip (turned profitable)', '[]', NULL, 'turned profitable', 'PERCENT', 'CALCULATION')
     `).run();
 
     // 1. Claim matching label PASSES
@@ -187,7 +187,7 @@ describe("Phase 3 — LLM Automated Citation Verification Gate", () => {
     expect(filtered.debate.bullCase.arguments[0].argument).toBe("NVIDIA achieved solid revenue growth");
 
     const logs = await adapter.getVerificationLogs("NVDA");
-    expect(logs.some((l) => l.result === "fail_mismatch")).toBe(true);
+    expect(logs.some((l) => l.refId === "CALC-NVDA-gross-margin-FY2026" && l.result === "fail_missing_ref")).toBe(true);
   });
 
   it("REJECTS finding with non-existent calculation_ref and returns rejection stats", async () => {
@@ -290,7 +290,7 @@ describe("Phase 3 — LLM Automated Citation Verification Gate", () => {
     // Seed dummy fact for claim check verification
     (adapter as any).db.prepare(`
       INSERT INTO facts (fact_id, run_id, company_ticker, metric, period_label, period_end_date, period_kind, value, unit, source, source_url, type, availability)
-      VALUES ('CLAIM-FACT-01', 'run-nvda-seed', 'NVDA', 'revenue', 'Q3 FY2026', '2025-11-19', 'quarterly', 57006000000, 'USD', 'Earnings release', 'https://sec.gov', 'FACT', 'reported')
+      VALUES ('CLAIM-FACT-01', 'filing-v4-NVDA', 'NVDA', 'revenue', 'Q3 FY2026', '2025-11-19', 'quarterly', 57006000000, 'USD', 'Earnings release', 'https://sec.gov', 'FACT', 'reported')
     `).run();
 
     const claimChecks = [
@@ -494,6 +494,12 @@ describe("Phase 3 — LLM Automated Citation Verification Gate", () => {
     expect(res.pass).toBe(false);
     expect(res.resultCode).toBe("fail_period");
     expect(res.reason).toContain("Claim references period FY2025");
+  });
+
+  it("rejects revenue cited as net income even when the amount matches",async()=>{
+    const result=await verifyClaim({ref_id:"NVDA-REV-FY2026",ref_type:"fact",
+      text:"FY2026 net income was $215.938B",claimed_value:215938000000},"NVDA",adapter);
+    expect(result.resultCode).toBe("fail_mismatch");
   });
 
   it("distinguishes verification level: reference vs numeric and logs surface", async () => {
