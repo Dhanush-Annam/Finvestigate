@@ -1,4 +1,4 @@
-import { financialSector } from "../../shared/financial.js";
+import { annualInputs, atAGlance, reportSector } from "../glance.js";
 import { AssertionDemo } from "./AssertionDemo.js";
 import { DebatePanel } from "./DebatePanel.js";
 import React, { useEffect, useRef, useState } from "react";
@@ -24,7 +24,18 @@ export const tabs = {
   methods: "Methods",
 };
 export type TabId = keyof typeof tabs;
-type Detail = Fact | Calculation | "export";
+const definitions: Record<string, string> = {
+  cash_conversion_ratio: "Operating cash flow divided by net income. A value of 1 means cash from operations matched profit. Payment timing can change this ratio from year to year.",
+  operatingCashFlow: "Cash collected from day-to-day business minus cash paid to run it. Buying equipment and borrowing money are counted separately.",
+  netIncome: "Profit or loss after expenses and taxes. A sale can count toward profit before the customer pays.",
+  capex: "Spending on long-lasting assets such as equipment or buildings. The cash goes out now, while the cost usually affects profit over several years.",
+  receivables: "Money customers still owe for sales already recorded. A rise can reflect more sales or slower payments.",
+  billedReceivables: "Amounts already invoiced to customers but still unpaid.",
+  unbilledReceivables: "Amounts earned for work that has yet to be invoiced.",
+  coverage: "Shows how many core annual calculations have usable figures. More coverage means more evidence to check. It cannot tell you whether the company is financially healthy.",
+};
+type Definition = { type: "DEFINITION"; title: string; text: string };
+type Detail = Fact | Calculation | Definition | "export";
 type Props = {
   data: InvestigationData;
   tab: TabId;
@@ -181,6 +192,7 @@ function Inspector({
           <h2 id="detail-title">
             {detail === "export"
               ? "Export report"
+              : detail.type === "DEFINITION" ? detail.title
               : detail.type === "FACT"
                 ? "Reported figure"
                 : "Calculation"}
@@ -211,6 +223,8 @@ function Inspector({
               <p className="export-version-note">Version · {data.runId}</p>
             )}
           </>
+        ) : detail.type === "DEFINITION" ? (
+          <p className="definition-copy">{detail.text}</p>
         ) : detail.type === "FACT" ? (
           <Source fact={detail} />
         ) : (
@@ -257,7 +271,9 @@ function Inspector({
 const EVIDENCE_PAGE_SIZE = 20;
 
 export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props) {
-  const sector = financialSector(data.facts);
+  const sector = reportSector(data);
+  const brief = atAGlance(data);
+  const { figure } = annualInputs(data);
   const available = sector
     ? Object.fromEntries(data.facts.map((f) => [f.metric, labelFor(f.metric)]))
     : metrics;
@@ -265,7 +281,14 @@ export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props
   const metric = Object.hasOwn(available, choice) ? choice : Object.keys(available)[0];
   const [group, select] = useState(0);
   const [detail, inspect] = useState<Detail | null>(null);
-  useEffect(() => inspect(null), [tab]);
+  useEffect(() => inspect(null), [tab, data.runId]);
+  const explain = (metric: string, title: string) => (
+    <button type="button" className="explain-term" aria-haspopup="dialog"
+      aria-label={"Explain " + title}
+      onClick={() => inspect({type: "DEFINITION", title, text: definitions[metric]})}>
+      {title} <InfoIcon size={13} />
+    </button>
+  );
   const factYears = [...new Set(data.facts.map((row) => row.period.label))].sort().reverse();
   const defaultFactYear = factYears.length > 1 ? factYears[0] : "";
   const [filter, setFilter] = useState("");
@@ -410,24 +433,25 @@ export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props
           <>
             <section className="exec-brief" aria-label="Executive brief">
               <div className="exec-brief-summary">
-                <p>
-                  {sector
-                    ? signalSummary(data)
-                    : `${answer} ${
-                        sections[0].length
-                          ? `${sections[0].length} rule-based filing ${
-                              sections[0].length === 1 ? "signal warrants" : "signals warrant"
-                            } a closer look.`
-                          : "No rule-based filing signals triggered among available checks."
-                      }`}
-                </p>
-                <p className="exec-brief-note">
-                  Derived deterministically from {data.facts.length} filing{" "}
-                  {data.facts.length === 1 ? "figure" : "figures"}
-                  {data.version?.periodEnd ? ` through ${data.version.periodEnd}` : ""}
-                  {data.version?.sourceAsOf ? ` (source as of ${data.version.sourceAsOf})` : ""}.
-                  Select any KPI or bar to open the primary filing record.
-                </p>
+                <div className="brief-heading">
+                  <h2>At a glance</h2>
+                  <span>{brief.heading}</span>
+                </div>
+                <div className="brief-insights">
+                  {brief.items.map(({label, text, links}, i) => (
+                    <div key={i}>
+                      <strong data-label={label}>{label}</strong>
+                      <p>{text}</p>
+                      <div className="brief-links">
+                        {links.map(row => (
+                          <button className="brief-link" key={row.metric} onClick={() => inspect(row)}>
+                            {labelFor(row.metric)} <span aria-hidden="true">›</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
               <div className="kpi-strip">
                 {(sector
@@ -435,7 +459,7 @@ export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props
                   : ["revenue", "netIncome", "operatingCashFlow"]
                 ).map((kpiMetric) => {
                   const series = annualSeries(data.facts, kpiMetric);
-                  const latest = series[0];
+                  const latest = figure(kpiMetric);
                   const prev = series[1];
                   const yoy = data.calculations.find(
                     (c) =>
@@ -470,14 +494,14 @@ export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props
                           ? yoy.value !== null
                             ? `${yoy.value > 0 ? "+" : ""}${displayCalculationValue(yoy)} YoY`
                             : displayCalculationValue(yoy)
-                          : "Prior year unavailable"}
+                          : "Annual change unavailable"}
                       </span>
                     </button>
                   ) : (
                     <div className="kpi-card" key={kpiMetric}>
                       <span className="kpi-label">{labelFor(kpiMetric)}</span>
                       <span className="kpi-value">Unavailable</span>
-                      <span className="kpi-delta">Not reported in filing</span>
+                      <span className="kpi-delta">No comparable figure for this year</span>
                     </div>
                   );
                 })}
@@ -556,6 +580,7 @@ export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props
                 </p>
               </div>
               {selected && calculation(selected)}
+              {paired && explain("cash_conversion_ratio", "Cash conversion")}
             </section>
 
             <aside className="snapshot">
@@ -627,11 +652,9 @@ export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props
                   return (
                     <div key={metric}>
                       <span>
-                        {metric === "capex"
-                          ? "CapEx"
-                          : metric === "operatingCashFlow"
-                            ? "Operating cash"
-                            : labelFor(metric)}
+                        {definitions[metric]
+                          ? explain(metric, metric === "capex" ? "CapEx" : labelFor(metric))
+                          : labelFor(metric)}
                       </span>
                       {ends.map((date) => {
                         const f = series.find((f) => f.period.endDate === date);
@@ -674,6 +697,7 @@ export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props
         {tab === "debate" && (
           <DebatePanel
             data={data}
+            coverageHelp={explain("coverage", "Evidence coverage")}
             onInspectRef={inspectByRef}
             onOpenEvidence={() => navigate("lineage")}
           />

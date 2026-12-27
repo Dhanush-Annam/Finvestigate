@@ -22,6 +22,7 @@ import {
 
 interface DebatePanelProps {
   data: InvestigationData;
+  coverageHelp: React.ReactNode;
   onInspectRef: (refId: string) => void;
   onOpenEvidence: () => void;
 }
@@ -111,7 +112,7 @@ function cleanDisplayStatement(statement: string): string {
   return statement.replace(/^Contrasting\s+\[[^\]]+\](?:,\s*\[[^\]]+\])*:\s*/i, "");
 }
 
-export function DebatePanel({ data, onInspectRef, onOpenEvidence }: DebatePanelProps) {
+export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }: DebatePanelProps) {
   const [debate, setDebate] = useState<DebateResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
@@ -541,6 +542,7 @@ export function DebatePanel({ data, onInspectRef, onOpenEvidence }: DebatePanelP
                 ? "Deterministic coverage baseline (1.0–9.5) · separate from Judge reading"
                 : "Evidence-coverage baseline (1.0–9.5)"}
             </span>
+            {coverageHelp}
             <span>Not a price target or rating</span>
           </div>
         </div>

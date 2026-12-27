@@ -58,6 +58,43 @@ try {
   assert.match(await p.locator(".trend-summary").innerText(), /operating cash flow/i);
   assert.equal(await p.locator("h1").count(), 1);
 
+  const mobile = await browser.newPage({ viewport: { width: 360, height: 800 }, hasTouch: true });
+  await mobile.route("**/*", r => new URL(r.request().url()).origin === url ? r.continue() : r.abort());
+  await mobile.goto(url);
+  await mobile.getByRole("button", { name: /Inspect sample report/ }).tap();
+  await mobile.getByRole("button", { name: "Explain CapEx" }).tap();
+  await mobile.getByRole("dialog").getByText(/long-lasting assets/).waitFor();
+  await mobile.getByRole("button", {name: "Close ×"}).tap();
+  await mobile.getByRole("dialog").waitFor({state: "hidden"});
+  assert.equal(await mobile.locator(".workspace nav").evaluate(el => el.scrollWidth - el.clientWidth), 0);
+  await mobile.close();
+
+  const summary = p.locator(".exec-brief-summary");
+  await p.evaluate(() => document.fonts.ready);
+  for (const width of [360, 1440]) {
+    await p.setViewportSize({ width, height: 900 });
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth), width);
+    if (process.env.CLARITY_SHOTS) {
+      await p.screenshot({ path: process.env.CLARITY_SHOTS + "/clarity-" + width + ".png" });
+    }
+  }
+  assert.match(await summary.innerText(), /FY2025/);
+  assert.match(await summary.innerText(), /Profit rose/);
+  async function checkDialog(button, pattern) {
+    await button.focus();
+    await p.keyboard.press("Enter");
+    const dialog = p.getByRole("dialog");
+    await dialog.waitFor({timeout: 3000});
+    assert.match(await dialog.innerText(), pattern);
+    await p.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.ok(await button.evaluate(el => el === document.activeElement));
+  }
+  await checkDialog(summary.locator(".brief-link").first(), /111,482,000,000/);
+  for (const name of ["Cash conversion", "Net income", "Operating cash flow", "CapEx", "Accounts receivable"]) {
+    await checkDialog(p.getByRole("button", {name: "Explain " + name}), new RegExp(name));
+  }
+
   // 3. Open chart bar with keyboard, inspect exact filing figure & source URL, restore focus on Escape.
   const firstBar = p.locator(".plot button").first();
   await firstBar.focus();
@@ -77,6 +114,7 @@ try {
   await p.locator(".debate-mode-badge").filter({ hasText: "Deterministic Evidence Comparison" }).waitFor();
   assert.match(await p.locator(".debate-panel").innerText(), /no AI required/i);
   assert.match(await p.locator(".debate-quality-pill").innerText(), /Deterministic coverage:/);
+  await checkDialog(p.getByRole("button", {name: "Explain Evidence coverage"}), /usable figures/);
   const debateRefBtn = p.locator(".debate-evidence-btn").first();
   await debateRefBtn.focus();
   await p.keyboard.press("Enter");

@@ -5,15 +5,15 @@
 
   /* Cool Archival Paper Ramp (Light Editorial Financial Desk) */
   --bg-deep: #edf1ef;
-  --bg-base: #f5f7f6;
+  --bg-base: #eaf0ee;
   --bg-card: #ffffff;
   --bg-raised: #e8eeeb;
   --bg-hover: #dce5e2;
   --bg-inset: #f1f4f3;
 
   /* Fine Mineral Hairlines */
-  --border-hairline: #dce2e0;
-  --border-strong: #bfcbc7;
+  --border-hairline: #d0dcd8;
+  --border-strong: #b3c5bf;
   --border-focus: rgba(14, 79, 71, 0.45);
 
   /* Obsidian-Pine Ink Ramp (all >= 4.5:1 on --bg-base / --bg-card) */

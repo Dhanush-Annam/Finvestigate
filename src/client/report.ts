@@ -1,7 +1,6 @@
-import {financialSector} from "../shared/financial.js";
+import {annualInputs, reportSector} from "./glance.js";
 import type { Calculation, Fact, Finding } from "../shared/types/index.js";
 import { displayCalculationValue, displayValue, labelFor, type InvestigationData } from "./types/index.js";
-import { annualSeries } from "./series.js";
 
 export const needsReview = (f: Finding) => f.status === "requires_investigation" && f.severity !== "LOW";
 export const amount = (f: Fact) => displayValue(f.availability === "reported" ? f.value : null, f.unit);
@@ -12,12 +11,8 @@ export const context = (f: Fact) => [
 ].filter(Boolean).join(" · ");
 
 export function comparison(data: InvestigationData) {
-  const end = data.version?.periodEnd ?? data.facts.filter(f => f.period.kind === "annual").map(f => f.period.endDate).sort().at(-1);
-  const calc = data.calculations.find(c => c.metric === "cash_conversion_ratio" && c.period.endDate === end);
-  const input = (metric: string) => annualSeries(data.facts, metric).find(f =>
-    f.period.endDate === end && calc?.inputFactIds.includes(f.factId));
-  const cash = input("operatingCashFlow"), earnings = input("netIncome");
-  if (!calc || !cash || !earnings || cash.unit !== earnings.unit || earnings.value <= 0 || calc.value === null)
+  const {conversion: calc, cash, income: earnings} = annualInputs(data);
+  if (!calc || !cash || !earnings)
     return { answer: "Cash conversion needs comparable operating cash flow and positive net income for the same year." };
   const gap = cash.value - earnings.value;
   const change = gap === 0 ? "matched net income" : "was " + displayValue(Math.abs(gap), cash.unit) + (gap > 0 ? " above" : " below") + " net income";
@@ -25,7 +20,7 @@ export function comparison(data: InvestigationData) {
 }
 
 export function signalSummary(d: InvestigationData) {
-  const sector=financialSector(d.facts);
+  const sector=reportSector(d);
   if(sector) return sector+" annual comparisons. Industrial cash-flow checks and forensic scores do not apply. Capital adequacy and solvency are not assessed.";
   if (!d.signalCoverage) return "Signal coverage was not recorded for this version.";
   const {evaluated,unavailable} = d.signalCoverage;
@@ -39,10 +34,10 @@ export function reportSections(d: InvestigationData) {
   const v = d.version;
   return [
     { title: d.displayName + " (" + d.company + ")", rows: [
-      [v?.source === "nse" || v?.source==="bse" ? d.facts[0].source : v?.source === "sec" ? "SEC filings" : "Filing snapshot", "Year ended " + (v?.periodEnd ?? "unknown"),
+      [v?.source === "nse" || v?.source==="bse" ? d.facts[0]?.source ?? v.source.toUpperCase() : v?.source === "sec" ? "SEC filings" : "Filing snapshot", "Year ended " + (v?.periodEnd ?? "unknown"),
        "Source as of " + (v?.sourceAsOf ?? "unknown"), v?.currency, v?.standard].join(" · "),
       [v?.runId ?? d.runId, v?.savedAt, v?.sourceVersion, v?.formulaVersion].join(" · "),
-      financialSector(d.facts)?signalSummary(d):comparison(d).answer,
+      reportSector(d)?signalSummary(d):comparison(d).answer,
     ] },
     { title: "Signals", rows: [signalSummary(d), ...d.findings.map(f => [
       needsReview(f) ? "Review" : "Observation", f.severity, f.signalName || f.category, f.claim,
