@@ -12,3 +12,6 @@ data/*
 !data/raw/
 data/raw/*
 !data/raw/*-companyfacts.json
+
+!public/
+!public/mark.svg

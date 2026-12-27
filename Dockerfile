@@ -4,12 +4,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 COPY package*.json tsconfig*.json vite.config.ts ./
 RUN npm ci --no-audit --no-fund
 COPY src/ ./src/
+COPY public/ ./public/
 COPY index.html ./
 RUN npm run build:all && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:22-bookworm-slim
 WORKDIR /app
-ENV NODE_ENV=production PORT=3001 SQLITE_PATH=/app/storage/finvestigate.db
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3001 SQLITE_PATH=/app/storage/finvestigate.db
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server-dist ./server-dist
