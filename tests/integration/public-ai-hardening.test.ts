@@ -193,7 +193,7 @@ async function runDurableStoreSuite(
           runId: "run-1",
           fingerprintJson: "{}",
           nowMs: now,
-          leaseMs: 10_000,
+          leaseMs: 105_000,
           globalDailyCap: 2,
           globalConcurrencyCap: 2,
           clientKey: "c_alice",
@@ -218,11 +218,15 @@ async function runDurableStoreSuite(
         if (firstLease.kind !== "admitted") throw new Error("unreachable");
 
         // 2. Lease expires -> worker 2 recovers with generation + 1
-        const afterExpiry = now + 11_000;
+        const deadline = now + 90_000;
+        expect((await store1.getPublicAIState(baseReq.cacheKey, deadline)).activeLeaseRetryAfterMs).toBe(15_000);
+        expect(await store2.acquirePublicDebateAdmission({ ...baseReq, nowMs: deadline }))
+          .toMatchObject({ kind: "already_running", retryAfterMs: 15_000 });
+        const afterExpiry = now + baseReq.leaseMs;
         const recovery = await store2.acquirePublicDebateAdmission({
           ...baseReq,
           nowMs: afterExpiry,
-          clientKey: "c_bob",
+          clientKey: "c_recovery",
         });
         expect(recovery.kind).toBe("admitted");
         if (recovery.kind !== "admitted") throw new Error("unreachable");
