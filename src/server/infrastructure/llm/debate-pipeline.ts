@@ -26,6 +26,8 @@ import type { Investigation } from "../../types/index.js";
 import {
   debateReady,
   freeOnly,
+  modelIdentity,
+  PROMPT_FRAMING_OVERHEAD_BYTES,
   recordVerification,
   routedJSON,
   type DispatchOptions,
@@ -38,10 +40,20 @@ export const SCOPE_NOTE =
   "Grounded in saved filing snapshot data. Not an independent audit, proof of fraud, or buy/sell investment advice.";
 
 const MAX_CANDIDATES_PER_STAGE = 24;
-const MAX_QUESTION_OPTIONS_PER_TOPIC = 8;
-const MAX_STAGE_INPUT_BYTES = 14_000;
+const MAX_QUESTION_OPTIONS_PER_TOPIC = 4;
 const MAX_MISSING_EVIDENCE_IN_PROMPT = 10;
 const MAX_SIGNALS_IN_PROMPT = 8;
+
+export const STAGE_MAX_PROMPT_BYTES: Record<DebateStageName, number> = {
+  bull: 6_000,
+  bear: 6_000,
+  judge: 6_200,
+};
+
+export interface DebateStageBudget {
+  maxPromptBytes: number;
+  maxOutputTokens: number;
+}
 
 export type DebateModelCaller = (
   stage: DebateStageName,
@@ -64,6 +76,8 @@ export interface DebateOptions {
   pinnedRoutes?: Record<DebateStageName, Route>;
   /** Optional hard output token cap per stage. */
   maxTokensCap?: number;
+  /** Optional per-stage bounded prompt byte and output token limits. */
+  stageBudgets?: Record<DebateStageName, DebateStageBudget>;
   /** Optional pre-fetch dispatch guard invoked immediately before every outbound LLM request. */
   dispatchGuard?: DispatchOptions["dispatchGuard"];
 }
@@ -852,16 +866,16 @@ function opaqueId(prefix: "b" | "r" | "q", ...parts: string[]): string {
 
 function buildCompactPromptSignals(report: Investigation): Array<{ name: string; severity: string; basis: string }> {
   return report.findings.slice(0, MAX_SIGNALS_IN_PROMPT).map((f) => ({
-    name: sanitizePromptText(f.signalName || f.category, 64),
+    name: sanitizePromptText(f.signalName || f.category, 56),
     severity: f.severity,
-    basis: sanitizePromptText(f.claim, 120),
+    basis: sanitizePromptText(f.claim, 96),
   }));
 }
 
 function buildCompactMissingEvidence(missingEvidence: string[]): { total: number; items: string[] } {
   return {
     total: missingEvidence.length,
-    items: missingEvidence.slice(0, MAX_MISSING_EVIDENCE_IN_PROMPT).map((m) => sanitizePromptText(m, 140)),
+    items: missingEvidence.slice(0, MAX_MISSING_EVIDENCE_IN_PROMPT).map((m) => sanitizePromptText(m, 110)),
   };
 }
 
@@ -1267,25 +1281,132 @@ function buildJudgeQuestionOptions(
   return { options, byId };
 }
 
+function promptTotalBytes(system: string, input: string): number {
+  return Buffer.byteLength(system, "utf8") + Buffer.byteLength(input, "utf8") + PROMPT_FRAMING_OVERHEAD_BYTES;
+}
+
+function clampText(raw: string, maxLen: number): string {
+  if (raw.length <= maxLen) return raw;
+  return maxLen <= 1 ? raw.slice(0, maxLen) : raw.slice(0, maxLen - 1).trimEnd() + "…";
+}
+
 function buildBoundedPromptJson<T extends Record<string, unknown>>(
   base: T,
+  system: string,
+  maxPromptBytes: number,
   trimmableKey: string,
   keepCount?: (item: any) => boolean,
 ): string {
-  let json = JSON.stringify(base);
-  if (Buffer.byteLength(json, "utf8") <= MAX_STAGE_INPUT_BYTES) return json;
-  const arr = base[trimmableKey];
-  if (!Array.isArray(arr)) return json;
-  const trimmed = [...arr];
-  while (trimmed.length > 0 && Buffer.byteLength(json, "utf8") > MAX_STAGE_INPUT_BYTES) {
-    // Drop the last non-protected item first so signal/high-priority items remain visible
-    let idx = trimmed.length - 1;
-    if (keepCount) {
-      while (idx >= 0 && keepCount(trimmed[idx])) idx--;
-      if (idx < 0) break;
+  const payload: Record<string, unknown> = { ...base };
+  let json = JSON.stringify(payload);
+  if (promptTotalBytes(system, json) <= maxPromptBytes) return json;
+
+  let truncated = false;
+  const markTruncated = () => {
+    truncated = true;
+    payload.candidatesTruncated = true;
+    json = JSON.stringify(payload);
+  };
+
+  // 1. Trim missingEvidence strings first (count stays intact).
+  if (Array.isArray(payload.missingEvidence) && payload.missingEvidence.length > 0) {
+    const missing = [...payload.missingEvidence];
+    while (missing.length > 0 && promptTotalBytes(system, json) > maxPromptBytes) {
+      missing.pop();
+      payload.missingEvidence = missing;
+      markTruncated();
     }
-    trimmed.splice(idx, 1);
-    json = JSON.stringify({ ...base, [trimmableKey]: trimmed, candidatesTruncated: true });
+  }
+  if (promptTotalBytes(system, json) <= maxPromptBytes) return json;
+
+  // 2. Trim trailing signals if still over budget.
+  if (Array.isArray(payload.signals) && payload.signals.length > 0) {
+    const signals = [...payload.signals];
+    while (signals.length > 0 && promptTotalBytes(system, json) > maxPromptBytes) {
+      signals.pop();
+      payload.signals = signals;
+      markTruncated();
+    }
+  }
+  if (promptTotalBytes(system, json) <= maxPromptBytes) return json;
+
+  // 3. For Judge questionOptions, trim per-topic evidenceOptions 4->3->2->1 before dropping topics.
+  if (trimmableKey === "questionOptions" && Array.isArray(payload.questionOptions)) {
+    for (const cap of [3, 2, 1]) {
+      if (promptTotalBytes(system, json) <= maxPromptBytes) return json;
+      payload.questionOptions = (payload.questionOptions as JudgeQuestionOption[]).map((topic) => ({
+        ...topic,
+        evidenceOptions: topic.evidenceOptions.slice(0, cap),
+      }));
+      markTruncated();
+    }
+  }
+
+  // 4. Drop trailing non-protected items from the stage's trimmable array.
+  const arr = payload[trimmableKey];
+  if (Array.isArray(arr)) {
+    const trimmed = [...arr];
+    const minKeep = trimmableKey === "questionOptions" ? 1 : 0;
+    while (trimmed.length > minKeep && promptTotalBytes(system, json) > maxPromptBytes) {
+      let idx = trimmed.length - 1;
+      if (keepCount) {
+        while (idx >= 0 && keepCount(trimmed[idx])) idx--;
+        if (idx < 0 || trimmed.length - 1 < minKeep) break;
+      }
+      trimmed.splice(idx, 1);
+      payload[trimmableKey] = trimmed;
+      markTruncated();
+    }
+  }
+  if (promptTotalBytes(system, json) <= maxPromptBytes) return json;
+
+  // 5. Compact summaries only (never touch id, topic, challengesBullIds, or challengeOptionIds).
+  for (const summaryCap of [64, 40]) {
+    if (promptTotalBytes(system, json) <= maxPromptBytes) return json;
+    if (Array.isArray(payload.bullCandidates)) {
+      payload.bullCandidates = (payload.bullCandidates as Array<Record<string, unknown>>).map((item) =>
+        typeof item.summary === "string" ? { ...item, summary: clampText(item.summary, summaryCap) } : item,
+      );
+    }
+    if (Array.isArray(payload.bearCandidates)) {
+      payload.bearCandidates = (payload.bearCandidates as Array<Record<string, unknown>>).map((item) =>
+        typeof item.summary === "string" ? { ...item, summary: clampText(item.summary, summaryCap) } : item,
+      );
+    }
+    if (Array.isArray(payload.bullSelected)) {
+      payload.bullSelected = (payload.bullSelected as Array<Record<string, unknown>>).map((item) =>
+        typeof item.summary === "string" ? { ...item, summary: clampText(item.summary, summaryCap) } : item,
+      );
+    }
+    if (Array.isArray(payload.questionOptions)) {
+      payload.questionOptions = (payload.questionOptions as JudgeQuestionOption[]).map((topic) => ({
+        ...topic,
+        label: clampText(topic.label, 36),
+        evidenceOptions: topic.evidenceOptions.map((ev) => ({
+          ...ev,
+          summary: clampText(ev.summary, summaryCap),
+        })),
+      }));
+    }
+    if (payload.bullCase && typeof payload.bullCase === "object") {
+      const bc = payload.bullCase as { stance: string; selected: Array<{ id: string; summary: string }> };
+      payload.bullCase = {
+        ...bc,
+        selected: bc.selected.map((item) => ({ ...item, summary: clampText(item.summary, summaryCap) })),
+      };
+    }
+    if (payload.bearCase && typeof payload.bearCase === "object") {
+      const rc = payload.bearCase as {
+        stance: string;
+        selected: Array<{ id: string; summary: string; challengesBullIds: string[] }>;
+      };
+      payload.bearCase = {
+        ...rc,
+        selected: rc.selected.map((item) => ({ ...item, summary: clampText(item.summary, summaryCap) })),
+      };
+    }
+    if (truncated || promptTotalBytes(system, json) > maxPromptBytes) markTruncated();
+    else json = JSON.stringify(payload);
   }
   return json;
 }
@@ -2136,8 +2257,23 @@ export async function generateStructuredAIDebate(
     });
   }
 
-  const defaultPinnedCaller: DebateModelCaller = (stage, system, input, timeoutMs, authorStats) =>
-    routedJSON(
+  const stageBudgetFor = (stage: DebateStageName): DebateStageBudget => ({
+    maxPromptBytes: options.stageBudgets?.[stage]?.maxPromptBytes ?? STAGE_MAX_PROMPT_BYTES[stage],
+    maxOutputTokens: options.stageBudgets?.[stage]?.maxOutputTokens ?? options.maxTokensCap ?? 0,
+  });
+
+  const defaultPinnedCaller: DebateModelCaller = (stage, system, input, timeoutMs, authorStats) => {
+    const sb = stageBudgetFor(stage);
+    const dispatchOptions: DispatchOptions | undefined =
+      options.pinnedRoutes || options.stageBudgets || options.maxTokensCap || options.dispatchGuard
+        ? {
+            ...(options.pinnedRoutes ? { pinnedRoute: options.pinnedRoutes[stage] } : {}),
+            ...(sb.maxOutputTokens > 0 ? { maxTokensCap: sb.maxOutputTokens } : {}),
+            maxPromptBytes: sb.maxPromptBytes,
+            ...(options.dispatchGuard ? { dispatchGuard: options.dispatchGuard } : {}),
+          }
+        : undefined;
+    return routedJSON(
       stage,
       system,
       input,
@@ -2145,19 +2281,9 @@ export async function generateStructuredAIDebate(
       undefined,
       stage === "judge" ? authorStats : undefined,
       undefined,
-      options.pinnedRoutes
-        ? {
-            pinnedRoute: options.pinnedRoutes[stage],
-            maxTokensCap: options.maxTokensCap,
-            dispatchGuard: options.dispatchGuard,
-          }
-        : options.maxTokensCap || options.dispatchGuard
-          ? {
-              maxTokensCap: options.maxTokensCap,
-              dispatchGuard: options.dispatchGuard,
-            }
-          : undefined,
+      dispatchOptions,
     );
+  };
   const caller = options.caller ?? defaultPinnedCaller;
   const isMock = options.isMock === true;
 
@@ -2245,6 +2371,7 @@ export async function generateStructuredAIDebate(
 
   const bullStanceOptions: Array<"supported" | "insufficient_evidence"> =
     catalogue.bull.length > 0 ? ["supported", "insufficient_evidence"] : ["insufficient_evidence"];
+  const bullMaxPromptBytes = stageBudgetFor("bull").maxPromptBytes;
   const bullPromptInput = buildBoundedPromptJson(
     {
       company: snapshot.company,
@@ -2256,12 +2383,26 @@ export async function generateStructuredAIDebate(
       missingEvidenceCount: promptMissing.total,
       missingEvidence: promptMissing.items,
     },
+    BULL_STRUCTURED_INSTRUCTION,
+    bullMaxPromptBytes,
     "bullCandidates",
   );
 
   let bullRes: LLMCallResult<unknown>;
   const bullStarted = performance.now();
-  try {
+  if (promptTotalBytes(BULL_STRUCTURED_INSTRUCTION, bullPromptInput) > bullMaxPromptBytes) {
+    const pinned = options.pinnedRoutes?.bull;
+    bullRes = {
+      data: null,
+      error: "quota",
+      stats: {
+        role: "bull",
+        latencyMs: 0,
+        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
+        causeCode: "pre_dispatch_error",
+      },
+    };
+  } else try {
     bullRes = await caller("bull", BULL_STRUCTURED_INSTRUCTION, bullPromptInput, bullBudget);
   } catch {
     const pinned = options.pinnedRoutes?.bull;
@@ -2432,6 +2573,7 @@ export async function generateStructuredAIDebate(
       .map((o) => o.candidate.id),
   }));
 
+  const bearMaxPromptBytes = stageBudgetFor("bear").maxPromptBytes;
   const bearPromptInput = buildBoundedPromptJson(
     {
       company: snapshot.company,
@@ -2449,13 +2591,27 @@ export async function generateStructuredAIDebate(
       missingEvidenceCount: promptMissing.total,
       missingEvidence: promptMissing.items,
     },
+    BEAR_STRUCTURED_INSTRUCTION,
+    bearMaxPromptBytes,
     "bearCandidates",
     (item) => item?.kind === "signal_risk",
   );
 
   let bearRes: LLMCallResult<unknown>;
   const bearStarted = performance.now();
-  try {
+  if (promptTotalBytes(BEAR_STRUCTURED_INSTRUCTION, bearPromptInput) > bearMaxPromptBytes) {
+    const pinned = options.pinnedRoutes?.bear;
+    bearRes = {
+      data: null,
+      error: "quota",
+      stats: {
+        role: "bear",
+        latencyMs: 0,
+        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
+        causeCode: "pre_dispatch_error",
+      },
+    };
+  } else try {
     bearRes = await caller("bear", BEAR_STRUCTURED_INSTRUCTION, bearPromptInput, bearBudget);
   } catch {
     const pinned = options.pinnedRoutes?.bear;
@@ -2638,6 +2794,7 @@ export async function generateStructuredAIDebate(
   const bullRefToId = new Map<string, string>();
   for (const [bid, info] of bullSelectedMap.entries()) bullRefToId.set(info.refId, bid);
 
+  const judgeMaxPromptBytes = stageBudgetFor("judge").maxPromptBytes;
   const judgePromptInput = buildBoundedPromptJson(
     {
       company: snapshot.company,
@@ -2666,13 +2823,27 @@ export async function generateStructuredAIDebate(
       missingEvidence: promptMissing.items,
       questionOptions,
     },
+    JUDGE_STRUCTURED_INSTRUCTION,
+    judgeMaxPromptBytes,
     "questionOptions",
     (item) => item?.topic === "signal_divergence",
   );
 
   let judgeRes: LLMCallResult<unknown>;
   const judgeStarted = performance.now();
-  try {
+  if (promptTotalBytes(JUDGE_STRUCTURED_INSTRUCTION, judgePromptInput) > judgeMaxPromptBytes) {
+    const pinned = options.pinnedRoutes?.judge;
+    judgeRes = {
+      data: null,
+      error: "quota",
+      stats: {
+        role: "judge",
+        latencyMs: 0,
+        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
+        causeCode: "pre_dispatch_error",
+      },
+    };
+  } else try {
     judgeRes = await caller("judge", JUDGE_STRUCTURED_INSTRUCTION, judgePromptInput, judgeBudget, bullRes.stats);
   } catch {
     const pinned = options.pinnedRoutes?.judge;
@@ -2708,6 +2879,38 @@ export async function generateStructuredAIDebate(
         },
       },
     });
+  }
+
+  if (!isMock && options.pinnedRoutes && judgeRes.stats.actualModel) {
+    const judgeActualId = modelIdentity(judgeRes.stats.actualModel);
+    const authorIds = [
+      bullRes.stats.actualModel,
+      bullRes.stats.requestedModel,
+      bearRes.stats.actualModel,
+      bearRes.stats.requestedModel,
+      options.pinnedRoutes.bull.model,
+      options.pinnedRoutes.bear.model,
+    ].map(modelIdentity);
+    if (!judgeActualId || authorIds.includes(judgeActualId)) {
+      recordVerification(false);
+      return buildDeterministicDebate(snapshot, {
+        status: "partial",
+        label: "Partial AI Debate · Deterministic Fallback Displayed",
+        notice: "Stage 3 (Judge) returned a model identity matching Bull or Bear and was rejected to preserve Judge independence. Displaying deterministic fallback.",
+        missingEvidence,
+        stages: {
+          bull: bullStage,
+          bear: bearStage,
+          judge: {
+            state: "rejected",
+            code: "disabled",
+            reason: "Judge model identity must be distinct from both Bull and Bear.",
+            claimCount: 0,
+            stats: safeStats(judgeRes.stats),
+          },
+        },
+      });
+    }
   }
 
   const judgeParsed = StructuredJudgeOutputSchema.safeParse(judgeRes.data);

@@ -901,14 +901,18 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
         result = await generateStructuredAIDebate(report, {
           totalTimeoutMs: cfg.perRunTimeoutMs,
           pinnedRoutes,
-          maxTokensCap: cfg.maxTokensPerStage,
-          dispatchGuard: (route, role, estimatedTokens) => {
+          stageBudgets: cfg.stageBudgets,
+          dispatchGuard: (route, role, estimatedTokens, detail) => {
             if (role !== "bull" && role !== "bear" && role !== "judge") return false;
             if (!freeOnly()) return false;
             if (Date.now() >= admission.expiresAt) return false;
             const expected = pinnedRoutes[role];
             if (route.provider !== expected.provider || route.model !== expected.model) return false;
-            if (estimatedTokens > cfg.estimatedTokensPerStage + 512) return false;
+            const stageBudget = cfg.stageBudgets[role];
+            if (estimatedTokens > stageBudget.estimatedTokens) return false;
+            if (detail && (detail.promptBytes > stageBudget.maxPromptBytes || detail.maxOutputTokens > stageBudget.maxOutputTokens)) {
+              return false;
+            }
             if (dispatchedStages.has(role)) return false;
             dispatchedStages.add(role);
             return true;
@@ -974,6 +978,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           responseJson: sanitized,
           stageActualTokens: (["bull", "bear", "judge"] as const).map((s) => ({
             modelKey: `${pinnedRoutes[s].provider}/${pinnedRoutes[s].model}`,
+            providerKey: `provider:${pinnedRoutes[s].provider}`,
             actualTokens: result.stages[s].stats?.totalTokens,
           })),
         });

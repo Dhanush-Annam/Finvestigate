@@ -1,4 +1,4 @@
-import {confirmedFreeModel,FreeQuota,modelLimits,type Limits} from "./free-quota.js";
+import {confirmedFreeModel,FreeQuota,modelLimits,providerLimits,type Limits} from "./free-quota.js";
 import { readFileSync, existsSync } from "fs";
 import { resolve } from "path";
 
@@ -88,17 +88,47 @@ export function providerInfo(provider: Provider) {
   const model=modelFor(provider);
   return {provider,model,configured:provider==="ollama"?!!model:!!keyFor(provider),eligible:eligible(provider,model)};
 }
+export const PROMPT_FRAMING_OVERHEAD_BYTES = 128;
+export type PublicProvider = "gemini" | "groq" | "openrouter";
 export type Route={provider:Provider;model:string};
-export type PinnedPublicRoute={provider:"gemini"|"groq";model:string;limits:Limits};
+export type PinnedPublicRoute={provider:PublicProvider;model:string;limits:Limits;providerLimits:Limits};
 export interface DispatchOptions {
   /** Exact single route to dispatch; disables all fallback chains. */
   pinnedRoute?: Route;
   /** Optional hard cap on output tokens for this call. */
   maxTokensCap?: number;
+  /** Optional hard cap on full system+user+framing byte budget before dispatch. */
+  maxPromptBytes?: number;
   /** Optional synchronous guard invoked immediately before fetch(). Returning false fails closed. */
-  dispatchGuard?: (route: Route, role: Role, estimatedTokens: number) => boolean;
+  dispatchGuard?: (
+    route: Route,
+    role: Role,
+    estimatedTokens: number,
+    detail?: { promptBytes: number; maxOutputTokens: number },
+  ) => boolean;
+}
+function explicitStageRoute(prefix:"BULL"|"BEAR"|"JUDGE"):Route[]|null {
+  const rawProvider=env(`LLM_${prefix}_PROVIDER`);
+  const rawModel=env(`LLM_${prefix}_MODEL`);
+  if(!rawProvider && !rawModel) return null;
+  const p=rawProvider || selectedProvider();
+  if(!p || !isProvider(p)) return [];
+  const model=rawModel || (rawProvider ? (env(p.toUpperCase()+"_MODEL") || defaults[p][1]) : modelFor(p));
+  return [{provider:p,model}];
 }
 function routes(role:Role,override?:string):Route[] {
+  if(!override){
+    if(role==="bull"){
+      const stage=explicitStageRoute("BULL");
+      if(stage!==null) return stage;
+    } else if(role==="bear"){
+      const stage=explicitStageRoute("BEAR");
+      if(stage!==null) return stage;
+    } else if(role==="judge"){
+      const stage=explicitStageRoute("JUDGE");
+      if(stage!==null) return stage;
+    }
+  }
   const primary=selectedProvider();
   if(!primary) return [];
   const review=!override && (role==="judge"||role==="review");
@@ -128,16 +158,22 @@ const identity = modelIdentity;
 function independentReview(){
   return env("LLM_REQUIRE_INDEPENDENT_REVIEW")==="true";
 }
+function isPublicProvider(p:Provider):p is PublicProvider {
+  return p==="gemini" || p==="groq" || p==="openrouter";
+}
 export function publicSingleRoute(role:"bull"|"bear"|"judge"):PinnedPublicRoute|null {
   if(!freeOnly()) return null;
   const first=routes(role)[0];
   if(!first) return null;
-  if(first.provider!=="gemini" && first.provider!=="groq") return null;
+  if(!isPublicProvider(first.provider)) return null;
+  if(first.provider==="openrouter" && (first.model==="openrouter/free" || !first.model.endsWith(":free"))) return null;
   if(!eligible(first.provider,first.model)) return null;
   if(!confirmedFreeModel(first.provider,first.model)) return null;
   const limits=modelLimits(first.provider,first.model);
+  const provLimits=providerLimits(first.provider);
   if(!limits || limits.rpm<=0 || limits.rpd<=0 || limits.tpm<=0) return null;
-  return {provider:first.provider,model:first.model,limits};
+  if(!provLimits || provLimits.rpm<=0 || provLimits.rpd<=0 || provLimits.tpm<=0) return null;
+  return {provider:first.provider,model:first.model,limits,providerLimits:provLimits};
 }
 export function publicDebatePlan():
   | {ok:true;bull:PinnedPublicRoute;bear:PinnedPublicRoute;judge:PinnedPublicRoute}
@@ -147,7 +183,10 @@ export function publicDebatePlan():
   const bear=publicSingleRoute("bear");
   const judge=publicSingleRoute("judge");
   if(!bull || !bear || !judge){
-    return {ok:false,reason:"Public debate requires a confirmed free-tier model with known limits for Bull, Bear, and Judge."};
+    return {ok:false,reason:"Public debate requires a confirmed free-tier allowlisted model with known limits for Bull, Bear, and Judge."};
+  }
+  if(judge.model==="openrouter/free"){
+    return {ok:false,reason:"Public debate requires an exact pinned Judge model (no auto-routing)."};
   }
   const bullId=identity(bull.model);
   const bearId=identity(bear.model);
@@ -310,7 +349,10 @@ async function attempt<T>(
   if(dispatchOptions?.pinnedRoute && (dispatchOptions.pinnedRoute.provider!==provider || dispatchOptions.pinnedRoute.model!==model)){
     return {data:null,stats,error:"disabled"};
   }
-  if(dispatchOptions?.pinnedRoute && !confirmedFreeModel(provider,model)){
+  if(dispatchOptions?.pinnedRoute && (!freeOnly() || !confirmedFreeModel(provider,model))){
+    return {data:null,stats,error:"disabled"};
+  }
+  if(dispatchOptions?.pinnedRoute && provider==="openrouter" && (model==="openrouter/free" || !model.endsWith(":free"))){
     return {data:null,stats,error:"disabled"};
   }
   const controller = new AbortController();
@@ -345,19 +387,36 @@ async function attempt<T>(
       const data=JSON.parse(reply.message?.content??"null");
       return data && typeof data==="object" && !Array.isArray(data)?{data,stats}:{data:null,stats,error:"invalid_json"};
     }
-    const metered=freeOnly() && (provider==="groq" || provider==="gemini");
-    // Estimate conservatively for text and message framing, then reconcile usage.
-    const promptBytes=Buffer.byteLength(system)+Buffer.byteLength(input)+128;
+    const metered=freeOnly() && (
+      provider==="groq" ||
+      provider==="gemini" ||
+      (provider==="openrouter" && Boolean(modelLimits(provider,model)))
+    );
+    // Estimate conservatively for full system+user UTF-8 bytes and message framing, then reconcile upward.
+    const promptBytes=Buffer.byteLength(system,"utf8")+Buffer.byteLength(input,"utf8")+PROMPT_FRAMING_OVERHEAD_BYTES;
+    if(dispatchOptions?.maxPromptBytes && dispatchOptions.maxPromptBytes>0 && promptBytes>dispatchOptions.maxPromptBytes){
+      stats.causeCode="pre_dispatch_error";
+      return {data:null,stats,error:"quota"};
+    }
     const capOutput=dispatchOptions?.maxTokensCap && dispatchOptions.maxTokensCap>0
       ? Math.min(3072,Math.floor(dispatchOptions.maxTokensCap))
       : 3072;
-    const maxTokens=metered && provider==="groq"?Math.min(capOutput,Math.max(1,8000-promptBytes)):capOutput;
+    const groqRemaining=metered && provider==="groq" ? 8000-promptBytes : capOutput;
+    if(metered && provider==="groq" && groqRemaining<=0){
+      stats.causeCode="pre_dispatch_error";
+      return {data:null,stats,error:"quota"};
+    }
+    const maxTokens=metered && provider==="groq"?Math.min(capOutput,groqRemaining):capOutput;
     const estimatedTotal=promptBytes+maxTokens;
-    if(dispatchOptions?.dispatchGuard && !dispatchOptions.dispatchGuard({provider,model},role,estimatedTotal)){
+    if(dispatchOptions?.dispatchGuard && !dispatchOptions.dispatchGuard({provider,model},role,estimatedTotal,{promptBytes,maxOutputTokens:maxTokens})){
+      stats.causeCode="pre_dispatch_error";
       return {data:null,stats,error:"quota"};
     }
     const reservation=metered?quota.reserve(provider+"/"+model,estimatedTotal):undefined;
-    if(metered && !reservation) return {data:null,stats,error:"quota"};
+    if(metered && !reservation){
+      stats.causeCode="pre_dispatch_error";
+      return {data:null,stats,error:"quota"};
+    }
     dispatched = true;
     const response = await fetch(base+"/chat/completions",{
       method:"POST", redirect:"error", signal:controller.signal,
@@ -365,8 +424,14 @@ async function attempt<T>(
       body:JSON.stringify({
         model, messages:[{role:"system",content:system},{role:"user",content:input}],
         response_format:{type:"json_object"},max_tokens:maxTokens,
-        ...(provider==="openrouter" && freeOnly() ?
-          {...(model.startsWith("nvidia/nemotron-3.5-lightning")?{reasoning:{enabled:false}}:{}),provider:{max_price:{prompt:0,completion:0,request:0}}} : {}),
+        ...(provider==="openrouter" && freeOnly() ? {
+          ...(model.startsWith("nvidia/nemotron-3.5-lightning")?{reasoning:{enabled:false}}:{}),
+          provider:{
+            max_price:{prompt:0,completion:0,request:0},
+            require_parameters:true,
+            allow_fallbacks:false,
+          },
+        } : {}),
         ...(provider === "groq" && model.startsWith("openai/gpt-oss") ? {reasoning_effort:"low"} : {}),
       }),
     });
@@ -456,7 +521,8 @@ export async function routedJSON<T=unknown>(
   }
   const start=performance.now();
   const plan=dispatchOptions?.pinnedRoute
-    ? (eligible(dispatchOptions.pinnedRoute.provider,dispatchOptions.pinnedRoute.model) &&
+    ? (freeOnly() &&
+       eligible(dispatchOptions.pinnedRoute.provider,dispatchOptions.pinnedRoute.model) &&
        confirmedFreeModel(dispatchOptions.pinnedRoute.provider,dispatchOptions.pinnedRoute.model)
         ? [dispatchOptions.pinnedRoute]
         : [])

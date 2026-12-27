@@ -3,16 +3,29 @@ import { z } from "zod";
 import { DebateResponseSchema, type DebateResponse } from "../../../shared/debate.js";
 import type { Investigation } from "../../types/index.js";
 import { FORMULA_VERSION, SOURCE_VERSION } from "../db/publication.js";
-import { verifyCanonicalDebateResponse } from "./debate-pipeline.js";
+import { STAGE_MAX_PROMPT_BYTES, verifyCanonicalDebateResponse, type DebateStageBudget } from "./debate-pipeline.js";
 import { freeOnly, publicDebatePlan, type PinnedPublicRoute } from "./provider.js";
 
 export const PUBLIC_CACHE_SCHEMA_VERSION = "public-debate-cache-v1";
-export const PUBLIC_DEBATE_PROMPT_VERSION = "opaque-id-3stage-v1";
-export const PUBLIC_DEBATE_POLICY_VERSION = "public-free-strict-v1";
+export const PUBLIC_DEBATE_PROMPT_VERSION = "opaque-id-3stage-v2";
+export const PUBLIC_DEBATE_POLICY_VERSION = "public-free-strict-v2";
 export const MIN_CLIENT_SALT_LENGTH = 16;
 
-/** Conservative worst-case input framing budget per stage (bytes, matching MAX_STAGE_INPUT_BYTES=14KB + system/framing). */
-const ESTIMATED_STAGE_INPUT_TOKENS = 16_500;
+export interface StageBudget extends DebateStageBudget {
+  estimatedTokens: number;
+}
+
+/**
+ * Truthful stage-specific upper bounds covering full system + user UTF-8 bytes
+ * + message framing overhead (128 bytes) + max output tokens.
+ * Structured selection responses are tiny (~30–100 JSON tokens); defaults leave
+ * headroom for light reasoning while staying strictly inside Groq's 8,000 TPM cap.
+ */
+export const STAGE_BUDGET_DEFAULTS = {
+  bull: { maxPromptBytes: STAGE_MAX_PROMPT_BYTES.bull, defaultMaxOutputTokens: 768 },
+  bear: { maxPromptBytes: STAGE_MAX_PROMPT_BYTES.bear, defaultMaxOutputTokens: 1_024 },
+  judge: { maxPromptBytes: STAGE_MAX_PROMPT_BYTES.judge, defaultMaxOutputTokens: 1_024 },
+} as const;
 
 export interface PublicAIConfig {
   enabled: boolean;
@@ -24,6 +37,11 @@ export interface PublicAIConfig {
   perRunTimeoutMs: number;
   maxTokensPerStage: number;
   estimatedTokensPerStage: number;
+  stageBudgets: {
+    bull: StageBudget;
+    bear: StageBudget;
+    judge: StageBudget;
+  };
   leaseMs: number;
   routes: {
     bull: PinnedPublicRoute;
@@ -102,7 +120,8 @@ export function parsePublicAIConfig(env: NodeJS.ProcessEnv = process.env): Publi
   const timeoutMs = parseBoundedInt(env.PUBLIC_AI_PER_RUN_TIMEOUT_MS, 30_000, 5_000, 45_000, "PUBLIC_AI_PER_RUN_TIMEOUT_MS");
   if (!timeoutMs.ok) return { ok: false, code: "invalid_config", reason: timeoutMs.reason };
 
-  const maxTokens = parseBoundedInt(env.PUBLIC_AI_MAX_TOKENS_PER_STAGE, 1_500, 256, 2_048, "PUBLIC_AI_MAX_TOKENS_PER_STAGE");
+  const explicitMaxTokens = Boolean(env.PUBLIC_AI_MAX_TOKENS_PER_STAGE?.trim());
+  const maxTokens = parseBoundedInt(env.PUBLIC_AI_MAX_TOKENS_PER_STAGE, 1_024, 256, 2_048, "PUBLIC_AI_MAX_TOKENS_PER_STAGE");
   if (!maxTokens.ok) return { ok: false, code: "invalid_config", reason: maxTokens.reason };
 
   let perClientDailyRuns: number | null = null;
@@ -131,18 +150,49 @@ export function parsePublicAIConfig(env: NodeJS.ProcessEnv = process.env): Publi
     return { ok: false, code: "routes_unavailable", reason: plan.reason };
   }
 
-  // Ensure each stage's worst-case token reservation fits inside the model's known TPM ceiling.
-  const estimatedTokensPerStage = ESTIMATED_STAGE_INPUT_TOKENS + maxTokens.value;
-  const routes = [plan.bull, plan.bear, plan.judge];
-  for (const r of routes) {
-    if (estimatedTokensPerStage > r.limits.tpm) {
+  const buildBudget = (stage: "bull" | "bear" | "judge"): StageBudget => {
+    const def = STAGE_BUDGET_DEFAULTS[stage];
+    const maxOutputTokens = explicitMaxTokens ? maxTokens.value : def.defaultMaxOutputTokens;
+    return {
+      maxPromptBytes: def.maxPromptBytes,
+      maxOutputTokens,
+      estimatedTokens: def.maxPromptBytes + maxOutputTokens,
+    };
+  };
+  const stageBudgets = {
+    bull: buildBudget("bull"),
+    bear: buildBudget("bear"),
+    judge: buildBudget("judge"),
+  };
+
+  // Ensure each stage's truthful upper-bound token reservation fits inside both model and provider limits.
+  for (const stage of ["bull", "bear", "judge"] as const) {
+    const r = plan[stage];
+    const est = stageBudgets[stage].estimatedTokens;
+    if (
+      est > r.limits.tpm ||
+      est > r.providerLimits.tpm ||
+      (r.limits.tpd !== undefined && est > r.limits.tpd) ||
+      (r.providerLimits.tpd !== undefined && est > r.providerLimits.tpd)
+    ) {
       return {
         ok: false,
         code: "invalid_config",
-        reason: `Configured token budget exceeds model limit for ${r.provider}/${r.model}.`,
+        reason: `Configured token budget (${est}) exceeds limit for ${r.provider}/${r.model}.`,
       };
     }
   }
+
+  const estimatedTokensPerStage = Math.max(
+    stageBudgets.bull.estimatedTokens,
+    stageBudgets.bear.estimatedTokens,
+    stageBudgets.judge.estimatedTokens,
+  );
+  const maxTokensPerStage = Math.max(
+    stageBudgets.bull.maxOutputTokens,
+    stageBudgets.bear.maxOutputTokens,
+    stageBudgets.judge.maxOutputTokens,
+  );
 
   // Bounded lease = per-run timeout + 15s grace (20s..90s).
   const leaseMs = Math.min(90_000, Math.max(20_000, timeoutMs.value + 15_000));
@@ -157,8 +207,9 @@ export function parsePublicAIConfig(env: NodeJS.ProcessEnv = process.env): Publi
       perModelMinuteRequests: perModelMinute.value,
       perClientDailyRuns,
       perRunTimeoutMs: timeoutMs.value,
-      maxTokensPerStage: maxTokens.value,
+      maxTokensPerStage,
       estimatedTokensPerStage,
+      stageBudgets,
       leaseMs,
       routes: {
         bull: plan.bull,
@@ -406,6 +457,12 @@ export interface PublicStageLimit {
   dailyTokenCap: number | null;
   minuteTokenCap: number;
   estimatedTokens: number;
+  /** Optional provider-wide aggregate key (e.g. "provider:openrouter") enforced atomically alongside modelKey. */
+  providerKey?: string;
+  providerDailyRequestCap?: number;
+  providerMinuteRequestCap?: number;
+  providerDailyTokenCap?: number | null;
+  providerMinuteTokenCap?: number;
 }
 
 export interface AdmissionRequest {
@@ -451,7 +508,7 @@ export interface LeaseCompletionRequest {
   generation: number;
   nowMs: number;
   responseJson: string;
-  stageActualTokens?: { modelKey: string; actualTokens?: number }[];
+  stageActualTokens?: { modelKey: string; providerKey?: string; actualTokens?: number }[];
 }
 
 export interface LeaseFailureRequest {
@@ -489,13 +546,19 @@ export interface PublicAIStore {
 export function buildStageLimitsFromConfig(config: PublicAIConfig): PublicStageLimit[] {
   return (["bull", "bear", "judge"] as const).map((stage) => {
     const route = config.routes[stage];
+    const budget = config.stageBudgets[stage];
     return {
       modelKey: `${route.provider}/${route.model}`,
       dailyRequestCap: Math.min(config.perModelDailyRequests, route.limits.rpd),
       minuteRequestCap: Math.min(config.perModelMinuteRequests, route.limits.rpm),
       dailyTokenCap: route.limits.tpd ?? null,
       minuteTokenCap: route.limits.tpm,
-      estimatedTokens: config.estimatedTokensPerStage,
+      estimatedTokens: budget.estimatedTokens,
+      providerKey: `provider:${route.provider}`,
+      providerDailyRequestCap: route.providerLimits.rpd,
+      providerMinuteRequestCap: route.providerLimits.rpm,
+      providerDailyTokenCap: route.providerLimits.tpd ?? null,
+      providerMinuteTokenCap: route.providerLimits.tpm,
     };
   });
 }

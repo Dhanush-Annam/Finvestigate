@@ -558,54 +558,85 @@ export class TursoAdapter implements InvestigationRepository, PublicAIStore {
         }
       }
 
-      // 6. Per-model daily & rolling-minute request/token caps (accounts for shared models across stages).
+      // 6. Per-model and provider-wide daily & rolling-minute request/token caps (accounts for shared models/providers across stages).
       const pending = new Map<string, { reqs: number; tokens: number }>();
-      for (const stage of req.stages) {
-        const acc = pending.get(stage.modelKey) ?? { reqs: 0, tokens: 0 };
+      const checkBucket = async (
+        key: string,
+        dailyReqCap: number,
+        minuteReqCap: number,
+        dailyTokCap: number | null,
+        minuteTokCap: number,
+        estimatedTokens: number,
+      ): Promise<AdmissionResult | null> => {
+        const acc = pending.get(key) ?? { reqs: 0, tokens: 0 };
         acc.reqs += 1;
-        acc.tokens += stage.estimatedTokens;
-        pending.set(stage.modelKey, acc);
+        acc.tokens += estimatedTokens;
+        pending.set(key, acc);
 
         const dayRes = await tx.execute({
           sql: "SELECT COUNT(*) AS cnt, COALESCE(SUM(tokens), 0) AS tok FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND window_day = ?",
-          args: [stage.modelKey, day],
+          args: [key, day],
         });
-        if (Number(dayRes.rows[0]?.cnt ?? 0) + acc.reqs > stage.dailyRequestCap) {
+        if (Number(dayRes.rows[0]?.cnt ?? 0) + acc.reqs > dailyReqCap) {
           return {
-            commit: false,
-            result: {
-              kind: "model_budget_exhausted",
-              modelKey: stage.modelKey,
-              retryAfterMs: msUntilNextUtcDay(req.nowMs),
-            },
+            kind: "model_budget_exhausted",
+            modelKey: key,
+            retryAfterMs: msUntilNextUtcDay(req.nowMs),
           };
         }
-        if (stage.dailyTokenCap !== null && Number(dayRes.rows[0]?.tok ?? 0) + acc.tokens > stage.dailyTokenCap) {
+        if (dailyTokCap !== null && Number(dayRes.rows[0]?.tok ?? 0) + acc.tokens > dailyTokCap) {
           return {
-            commit: false,
-            result: {
-              kind: "model_budget_exhausted",
-              modelKey: stage.modelKey,
-              retryAfterMs: msUntilNextUtcDay(req.nowMs),
-            },
+            kind: "model_budget_exhausted",
+            modelKey: key,
+            retryAfterMs: msUntilNextUtcDay(req.nowMs),
           };
         }
 
         const minRes = await tx.execute({
           sql: "SELECT COUNT(*) AS cnt, COALESCE(SUM(tokens), 0) AS tok FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND created_at > ?",
-          args: [stage.modelKey, minuteAgo],
+          args: [key, minuteAgo],
         });
         if (
-          Number(minRes.rows[0]?.cnt ?? 0) + acc.reqs > stage.minuteRequestCap ||
-          Number(minRes.rows[0]?.tok ?? 0) + acc.tokens > stage.minuteTokenCap
+          Number(minRes.rows[0]?.cnt ?? 0) + acc.reqs > minuteReqCap ||
+          Number(minRes.rows[0]?.tok ?? 0) + acc.tokens > minuteTokCap
         ) {
           const oldestRes = await tx.execute({
             sql: "SELECT MIN(created_at) AS min_at FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND created_at > ?",
-            args: [stage.modelKey, minuteAgo],
+            args: [key, minuteAgo],
           });
           const minAt = oldestRes.rows[0]?.min_at;
           const waitMs = minAt !== null && minAt !== undefined ? Math.max(1_000, Number(minAt) + 60_000 - req.nowMs) : 60_000;
-          return { commit: false, result: { kind: "model_budget_exhausted", modelKey: stage.modelKey, retryAfterMs: waitMs } };
+          return { kind: "model_budget_exhausted", modelKey: key, retryAfterMs: waitMs };
+        }
+        return null;
+      };
+
+      for (const stage of req.stages) {
+        const modelDenied = await checkBucket(
+          stage.modelKey,
+          stage.dailyRequestCap,
+          stage.minuteRequestCap,
+          stage.dailyTokenCap,
+          stage.minuteTokenCap,
+          stage.estimatedTokens,
+        );
+        if (modelDenied) return { commit: false, result: modelDenied };
+
+        if (
+          stage.providerKey &&
+          stage.providerDailyRequestCap !== undefined &&
+          stage.providerMinuteRequestCap !== undefined &&
+          stage.providerMinuteTokenCap !== undefined
+        ) {
+          const provDenied = await checkBucket(
+            stage.providerKey,
+            stage.providerDailyRequestCap,
+            stage.providerMinuteRequestCap,
+            stage.providerDailyTokenCap ?? null,
+            stage.providerMinuteTokenCap,
+            stage.estimatedTokens,
+          );
+          if (provDenied) return { commit: false, result: provDenied };
         }
       }
 
@@ -646,6 +677,12 @@ export class TursoAdapter implements InvestigationRepository, PublicAIStore {
           sql: insertSql,
           args: [randomUUID(), "model_req", stage.modelKey, day, req.nowMs, stage.estimatedTokens, req.cacheKey, generation],
         });
+        if (stage.providerKey) {
+          await tx.execute({
+            sql: insertSql,
+            args: [randomUUID(), "model_req", stage.providerKey, day, req.nowMs, stage.estimatedTokens, req.cacheKey, generation],
+          });
+        }
       }
 
       return { commit: true, result: { kind: "admitted", leaseToken, generation, expiresAt } };
@@ -720,6 +757,21 @@ export class TursoAdapter implements InvestigationRepository, PublicAIStore {
                 sql: "UPDATE ai_budget_ledger SET tokens = ? WHERE entry_id = ?",
                 args: [s.actualTokens, id],
               });
+            }
+          }
+          if (s.providerKey) {
+            const provMatch = modelRowsRes.rows.find(
+              (r) => String(r.scope_key) === s.providerKey && !usedIds.has(String(r.entry_id)),
+            );
+            if (provMatch) {
+              const id = String(provMatch.entry_id);
+              usedIds.add(id);
+              if (s.actualTokens > Number(provMatch.tokens)) {
+                await tx.execute({
+                  sql: "UPDATE ai_budget_ledger SET tokens = ? WHERE entry_id = ?",
+                  args: [s.actualTokens, id],
+                });
+              }
             }
           }
         }

@@ -412,30 +412,37 @@ export class SqliteAdapter implements InvestigationRepository, PublicAIStore {
         }
       }
 
-      // 6. Per-model daily & rolling-minute request/token caps (accounts for shared models across stages).
+      // 6. Per-model and provider-wide daily & rolling-minute request/token caps (accounts for shared models/providers across stages).
       const pending = new Map<string, { reqs: number; tokens: number }>();
-      for (const stage of req.stages) {
-        const acc = pending.get(stage.modelKey) ?? { reqs: 0, tokens: 0 };
+      const checkBucket = (
+        key: string,
+        dailyReqCap: number,
+        minuteReqCap: number,
+        dailyTokCap: number | null,
+        minuteTokCap: number,
+        estimatedTokens: number,
+      ): AdmissionResult | null => {
+        const acc = pending.get(key) ?? { reqs: 0, tokens: 0 };
         acc.reqs += 1;
-        acc.tokens += stage.estimatedTokens;
-        pending.set(stage.modelKey, acc);
+        acc.tokens += estimatedTokens;
+        pending.set(key, acc);
 
         const dayRow = this.db
           .prepare(
             "SELECT COUNT(*) AS cnt, COALESCE(SUM(tokens), 0) AS tok FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND window_day = ?",
           )
-          .get(stage.modelKey, day) as { cnt: number; tok: number };
-        if (Number(dayRow.cnt) + acc.reqs > stage.dailyRequestCap) {
+          .get(key, day) as { cnt: number; tok: number };
+        if (Number(dayRow.cnt) + acc.reqs > dailyReqCap) {
           return {
             kind: "model_budget_exhausted",
-            modelKey: stage.modelKey,
+            modelKey: key,
             retryAfterMs: msUntilNextUtcDay(req.nowMs),
           };
         }
-        if (stage.dailyTokenCap !== null && Number(dayRow.tok) + acc.tokens > stage.dailyTokenCap) {
+        if (dailyTokCap !== null && Number(dayRow.tok) + acc.tokens > dailyTokCap) {
           return {
             kind: "model_budget_exhausted",
-            modelKey: stage.modelKey,
+            modelKey: key,
             retryAfterMs: msUntilNextUtcDay(req.nowMs),
           };
         }
@@ -444,18 +451,48 @@ export class SqliteAdapter implements InvestigationRepository, PublicAIStore {
           .prepare(
             "SELECT COUNT(*) AS cnt, COALESCE(SUM(tokens), 0) AS tok FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND created_at > ?",
           )
-          .get(stage.modelKey, minuteAgo) as { cnt: number; tok: number };
+          .get(key, minuteAgo) as { cnt: number; tok: number };
         if (
-          Number(minRow.cnt) + acc.reqs > stage.minuteRequestCap ||
-          Number(minRow.tok) + acc.tokens > stage.minuteTokenCap
+          Number(minRow.cnt) + acc.reqs > minuteReqCap ||
+          Number(minRow.tok) + acc.tokens > minuteTokCap
         ) {
           const oldest = this.db
             .prepare(
               "SELECT MIN(created_at) AS min_at FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND created_at > ?",
             )
-            .get(stage.modelKey, minuteAgo) as { min_at?: number | null };
+            .get(key, minuteAgo) as { min_at?: number | null };
           const waitMs = oldest?.min_at ? Math.max(1_000, Number(oldest.min_at) + 60_000 - req.nowMs) : 60_000;
-          return { kind: "model_budget_exhausted", modelKey: stage.modelKey, retryAfterMs: waitMs };
+          return { kind: "model_budget_exhausted", modelKey: key, retryAfterMs: waitMs };
+        }
+        return null;
+      };
+
+      for (const stage of req.stages) {
+        const modelDenied = checkBucket(
+          stage.modelKey,
+          stage.dailyRequestCap,
+          stage.minuteRequestCap,
+          stage.dailyTokenCap,
+          stage.minuteTokenCap,
+          stage.estimatedTokens,
+        );
+        if (modelDenied) return modelDenied;
+
+        if (
+          stage.providerKey &&
+          stage.providerDailyRequestCap !== undefined &&
+          stage.providerMinuteRequestCap !== undefined &&
+          stage.providerMinuteTokenCap !== undefined
+        ) {
+          const provDenied = checkBucket(
+            stage.providerKey,
+            stage.providerDailyRequestCap,
+            stage.providerMinuteRequestCap,
+            stage.providerDailyTokenCap ?? null,
+            stage.providerMinuteTokenCap,
+            stage.estimatedTokens,
+          );
+          if (provDenied) return provDenied;
         }
       }
 
@@ -499,6 +536,18 @@ export class SqliteAdapter implements InvestigationRepository, PublicAIStore {
           req.cacheKey,
           generation,
         );
+        if (stage.providerKey) {
+          insertLedger.run(
+            randomUUID(),
+            "model_req",
+            stage.providerKey,
+            day,
+            req.nowMs,
+            stage.estimatedTokens,
+            req.cacheKey,
+            generation,
+          );
+        }
       }
 
       return { kind: "admitted", leaseToken, generation, expiresAt };
@@ -571,6 +620,13 @@ export class SqliteAdapter implements InvestigationRepository, PublicAIStore {
           if (match) {
             usedIds.add(match.entry_id);
             if (s.actualTokens > match.tokens) upd.run(s.actualTokens, match.entry_id);
+          }
+          if (s.providerKey) {
+            const provMatch = modelRows.find((r) => r.scope_key === s.providerKey && !usedIds.has(r.entry_id));
+            if (provMatch) {
+              usedIds.add(provMatch.entry_id);
+              if (s.actualTokens > provMatch.tokens) upd.run(s.actualTokens, provMatch.entry_id);
+            }
           }
         }
       }
