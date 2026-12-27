@@ -1,228 +1,703 @@
-import React from "react";
-import type { Debate, DebateArgument } from "../../shared/types/index.js";
-import { TrendingUpIcon, TrendingDownIcon, ScaleIcon, SearchIcon, ActivityIcon } from "./Icons.js";
+import React, { useEffect, useRef, useState } from "react";
+import type {
+  DebateBalance,
+  DebateResponse,
+  DebateStageName,
+  DebateStageStatus,
+  VerifiedDebateArgument,
+  VerifiedEvidenceChip,
+} from "../../shared/debate.js";
+import { labelFor } from "../types/index.js";
+import type { InvestigationData } from "../types/index.js";
+import {
+  ActivityIcon,
+  AlertTriangleIcon,
+  CheckIcon,
+  InfoIcon,
+  ScaleIcon,
+  TrendingDownIcon,
+  TrendingUpIcon,
+  XIcon,
+} from "./Icons.js";
 
 interface DebatePanelProps {
-  debate: Debate;
-  company: string;
-  onInspectCalculation: (calcId: string | null) => void;
-  innerRef?: React.RefObject<HTMLElement | null>;
+  data: InvestigationData;
+  onInspectRef: (refId: string) => void;
+  onOpenEvidence: () => void;
 }
 
-export const DebatePanel: React.FC<DebatePanelProps> = ({
-  debate,
-  company,
-  onInspectCalculation,
-  innerRef,
-}) => {
-  const bullScore = debate.judgeVerdict.bullScore ?? debate.bullCase.overallStrength;
-  const bearScore = debate.judgeVerdict.bearScore ?? debate.bearCase.overallStrength;
-  const totalScore = bullScore + bearScore || 10;
-  const bullPct = Math.round((bullScore / totalScore) * 100);
-  const bearPct = 100 - bullPct;
+const BALANCE_META: Record<DebateBalance, { label: string; tone: "bull" | "bear" | "neutral" | "muted" }> = {
+  bull_stronger: { label: "Bull evidence stronger", tone: "bull" },
+  bear_stronger: { label: "Bear evidence stronger", tone: "bear" },
+  equivalent: { label: "Equivalent evidence", tone: "neutral" },
+  insufficient_evidence: { label: "Insufficient evidence", tone: "muted" },
+};
 
-  return (
-    <section
-      className="debate-court-section"
-      ref={innerRef as React.RefObject<HTMLElement>}
-      id="step-challenge"
-      aria-label="Tri-agent courtroom debate"
-    >
-      <div className="section-heading">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", width: "100%", flexWrap: "wrap", gap: "12px" }}>
-          <div>
-            <p className="eyebrow">Institutional Dialectic Debate</p>
-            <h2>Competing Bull vs. Bear Theses &amp; Judicial Synthesis</h2>
-          </div>
-          <div>
-            {debate.mode === "ai_grounded" ? (
-              <span className="finding-status-tag pass" title="Evidence-grounded multi-agent dialectic debate synthesized by AI Judge and mechanically verified against statutory filings">
-                <ActivityIcon size={12} />
-                <span>AI Judge Generated · 10-K / BSE Grounded</span>
-              </span>
-            ) : (
-              <span className="finding-status-tag low" title="Deterministic rule-based arguments constructed directly from audited calculations when AI synthesis is unavailable">
-                <ActivityIcon size={12} />
-                <span>Deterministic Fallback Mode</span>
-              </span>
-            )}
-          </div>
-        </div>
-        <p>
-          Both Bull and Bear theses are strictly constrained to verified regulatory evidence from primary filings.
-          The Forensic Judge synthesizes the single most critical unresolved risk question for the investment committee.
-        </p>
-      </div>
+const STAGE_LABEL: Record<DebateStageName, string> = {
+  bull: "1. Bull case",
+  bear: "2. Bear rebuttal",
+  judge: "3. Judge weighing",
+};
 
-      {/* Conviction Gauge */}
-      <div className="conviction-meter-container">
-        <div className="conviction-header">
-          <span className="bull-stat">
-            Bull Conviction: {bullScore.toFixed(1)}/10 ({bullPct}%)
+const STAGE_STATE_TEXT: Record<DebateStageStatus["state"], string> = {
+  verified: "Verified",
+  rejected: "Rejected",
+  failed: "Failed",
+  skipped: "Skipped",
+  deterministic: "Deterministic",
+};
+
+function modeBadgeMeta(debate: DebateResponse): { tone: "verified" | "info" | "warning" | "neutral"; label: string } {
+  if (debate.mode === "ai_verified" && debate.status === "complete") {
+    return { tone: "verified", label: debate.label };
+  }
+  if (debate.mode === "ai_mock_verified" && debate.status === "complete") {
+    return { tone: "info", label: debate.label };
+  }
+  if (debate.status === "partial" || debate.status === "unavailable") {
+    return { tone: "warning", label: debate.label };
+  }
+  return { tone: "neutral", label: debate.label };
+}
+
+function modelLabel(stage: DebateStageStatus): string | null {
+  if (!stage.stats?.provider && !stage.stats?.actualModel && !stage.stats?.requestedModel) return null;
+  const provider = stage.stats.provider ? `${stage.stats.provider} / ` : "";
+  return `${provider}${stage.stats.actualModel || stage.stats.requestedModel}`;
+}
+
+function splitEvidenceChips(chips: VerifiedEvidenceChip[]): {
+  primary: VerifiedEvidenceChip[];
+  inputs: VerifiedEvidenceChip[];
+} {
+  const hasExplicitRoles = chips.some((c) => c.role === "primary" || c.role === "input");
+  if (hasExplicitRoles) {
+    const primary = chips.filter((c) => c.role !== "input");
+    const inputs = chips.filter((c) => c.role === "input");
+    return primary.length > 0 ? { primary, inputs } : { primary: chips.slice(0, 1), inputs: chips.slice(1) };
+  }
+  if (chips[0]?.refType === "CALCULATION" && chips.length > 3) {
+    return { primary: [chips[0]], inputs: chips.slice(1) };
+  }
+  return { primary: chips, inputs: [] };
+}
+
+function resolveHumanRef(data: InvestigationData, refId: string): { label: string; period: string | null } {
+  const fact = data.facts.find((f) => f.factId === refId);
+  if (fact) return { label: labelFor(fact.metric), period: fact.period.label };
+  const calc = data.calculations.find((c) => c.calcId === refId);
+  if (calc) return { label: labelFor(calc.metric), period: calc.period.label };
+  return { label: "Source filing item", period: null };
+}
+
+function cleanDisplayStatement(statement: string): string {
+  return statement.replace(/^Contrasting\s+\[[^\]]+\](?:,\s*\[[^\]]+\])*:\s*/i, "");
+}
+
+export function DebatePanel({ data, onInspectRef, onOpenEvidence }: DebatePanelProps) {
+  const [debate, setDebate] = useState<DebateResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
+  const [expandedInputs, setExpandedInputs] = useState<Record<string, boolean>>({});
+  const runAbortRef = useRef<AbortController | null>(null);
+
+  const endpoint =
+    data.runId
+      ? `/api/investigations/${encodeURIComponent(data.company)}/versions/${encodeURIComponent(data.runId)}/debate`
+      : null;
+
+  useEffect(() => {
+    setDebate(null);
+    setError(null);
+    setRunError(null);
+    setExpandedInputs({});
+    if (!endpoint) {
+      setLoading(false);
+      setError("Open a saved report version to inspect its evidence debate.");
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    fetch(endpoint, { signal: controller.signal })
+      .then(async (res) => {
+        const body = await res.json().catch(() => null);
+        if (!res.ok || !body || !body.bullCase || !body.bearCase || !body.judgeVerdict) {
+          throw new Error(body?.error || "Debate data is unavailable for this version.");
+        }
+        if (!controller.signal.aborted) {
+          setDebate(body);
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : "Could not load debate.");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => {
+      controller.abort();
+      runAbortRef.current?.abort();
+    };
+  }, [endpoint, reloadToken]);
+
+  async function runAIDebate() {
+    if (!endpoint || running) return;
+    const controller = new AbortController();
+    runAbortRef.current = controller;
+    setRunning(true);
+    setRunError(null);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        signal: controller.signal,
+      });
+      const body = await res.json().catch(() => null);
+      if (controller.signal.aborted) return;
+
+      if (body && body.bullCase && body.bearCase && body.judgeVerdict && body.stages) {
+        setDebate(body);
+        setExpandedInputs({});
+        if (!res.ok || body.status !== "complete") {
+          setRunError(body.notice || "AI debate did not complete all three verified stages. Showing deterministic fallback.");
+        }
+        return;
+      }
+
+      if (res.status === 429) {
+        setRunError(body?.error || "Model rate limit or concurrent run limit reached. Please retry shortly.");
+      } else if (res.status === 401 || res.status === 403 || res.status === 503) {
+        setRunError(body?.error || "AI debate execution is disabled on this server.");
+      } else {
+        setRunError(body?.error || "Could not complete the AI debate run.");
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setRunError("Network error while running the AI debate. Deterministic comparison remains shown.");
+      }
+    } finally {
+      if (!controller.signal.aborted) setRunning(false);
+    }
+  }
+
+  function toggleInputs(argId: string) {
+    setExpandedInputs((prev) => ({ ...prev, [argId]: !prev[argId] }));
+  }
+
+  function renderChipButton(argId: string, chip: VerifiedEvidenceChip, variant: "primary" | "input") {
+    if (variant === "input") {
+      return (
+        <button
+          key={`${argId}-${chip.reference}`}
+          type="button"
+          className="debate-evidence-btn debate-evidence-input"
+          onClick={() => onInspectRef(chip.reference)}
+          aria-label={`Inspect ${chip.label} ${chip.value} for ${chip.period}`}
+        >
+          <span className="debate-input-meta">
+            <span className="debate-ev-label">{chip.label}</span>
+            <span className="debate-ev-period">{chip.period}</span>
           </span>
-          <span className="bear-stat">
-            Bear Conviction: {bearScore.toFixed(1)}/10 ({bearPct}%)
+          <strong className="debate-input-val">
+            {chip.value} <span aria-hidden="true">›</span>
+          </strong>
+        </button>
+      );
+    }
+    return (
+      <button
+        key={`${argId}-${chip.reference}`}
+        type="button"
+        className="debate-evidence-btn"
+        onClick={() => onInspectRef(chip.reference)}
+        aria-label={`Inspect ${chip.label} ${chip.value} for ${chip.period}`}
+      >
+        <span className="debate-ev-label">{chip.label}</span>
+        <strong>{chip.value}</strong>
+        <span className="debate-ev-period">{chip.period} ›</span>
+      </button>
+    );
+  }
+
+  function renderChallengeChips(arg: VerifiedDebateArgument, bullArgs: VerifiedDebateArgument[]) {
+    if (arg.challengeLabels && arg.challengeLabels.length > 0) {
+      return arg.challengeLabels.map((item) => (
+        <button
+          key={`${arg.id}-ch-${item.ref}`}
+          type="button"
+          className="debate-challenge-link"
+          onClick={() => onInspectRef(item.ref)}
+          aria-label={`Inspect challenged Bull claim ${item.argId}: ${item.label}`}
+        >
+          {item.label}
+        </button>
+      ));
+    }
+    if (!arg.challengesRefs || arg.challengesRefs.length === 0) return null;
+    return arg.challengesRefs.map((ref) => {
+      const matchedBull = bullArgs.find((b) => b.evidence[0]?.reference === ref);
+      const human = resolveHumanRef(data, ref);
+      const aria = matchedBull ? `${matchedBull.id} · ${human.label}` : human.period ? `${human.label} · ${human.period}` : human.label;
+      return (
+        <button
+          key={`${arg.id}-ch-${ref}`}
+          type="button"
+          className="debate-challenge-link"
+          onClick={() => onInspectRef(ref)}
+          aria-label={`Inspect challenged Bull claim: ${aria}`}
+        >
+          {human.label}
+        </button>
+      );
+    });
+  }
+
+  function renderArgument(
+    arg: VerifiedDebateArgument,
+    side: "bull" | "bear",
+    index: number,
+    bullArgs: VerifiedDebateArgument[],
+  ) {
+    const { primary, inputs } = splitEvidenceChips(arg.evidence);
+    const isExpanded = Boolean(expandedInputs[arg.id]);
+    const inputPanelId = `debate-inputs-${side}-${arg.id.toLowerCase()}`;
+    const challengeContent = side === "bear" ? renderChallengeChips(arg, bullArgs) : null;
+
+    return (
+      <article key={arg.id} className="debate-argument" data-side={side} data-arg-id={arg.id}>
+        <div className="debate-argument-head">
+          <span className="debate-arg-id">
+            {side === "bull" ? `Point ${index + 1}` : `Counterpoint ${index + 1}`}
           </span>
-        </div>
-        <div className="conviction-bar-track">
-          <div className="conviction-bull-fill" style={{ width: `${bullPct}%` }} />
-          <div className="conviction-bear-fill" style={{ width: `${bearPct}%` }} />
-        </div>
-        <div style={{ marginTop: "6px", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-          <span>Evidence-derived conviction score</span>
-          <span>Bounded 1.0–9.5 · Audited 10-K math</span>
-        </div>
-      </div>
-
-      {/* Dynamic Evidence-Based Conviction Drivers */}
-      {((debate.judgeVerdict.bullFactors && debate.judgeVerdict.bullFactors.length > 0) ||
-        (debate.judgeVerdict.bearFactors && debate.judgeVerdict.bearFactors.length > 0)) && (
-        <div className="conviction-drivers-grid">
-          <div className="drivers-side">
-            <div style={{ fontWeight: 500, color: "var(--status-verified)", marginBottom: "4px", display: "flex", alignItems: "center", gap: "6px" }}>
-              <TrendingUpIcon size={13} />
-              <span>Key Bull Fundamentals</span>
-            </div>
-            <ul style={{ margin: 0, paddingLeft: "16px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
-              {debate.judgeVerdict.bullFactors?.slice(0, 3).map((f, i) => (
-                <li key={i}>
-                  <strong style={{ color: "var(--text-primary)" }}>{f.factor} (+{f.contribution.toFixed(1)}):</strong> {f.evidence}
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div className="drivers-side">
-            <div style={{ fontWeight: 500, color: "var(--status-rejected)", marginBottom: "4px", display: "flex", alignItems: "center", gap: "6px" }}>
-              <TrendingDownIcon size={13} />
-              <span>Key Bear Risk Drivers</span>
-            </div>
-            <ul style={{ margin: 0, paddingLeft: "16px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
-              {debate.judgeVerdict.bearFactors?.slice(0, 3).map((f, i) => (
-                <li key={i}>
-                  <strong style={{ color: "var(--text-primary)" }}>{f.factor} (+{f.contribution.toFixed(1)}):</strong> {f.evidence}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
-
-      {/* Bull vs Bear Cases Grid */}
-      <div className="debate-agents-grid">
-        {/* Bull Case */}
-        <div className="debate-agent-card bull-case">
-          <div className="agent-title">
-            <TrendingUpIcon size={16} style={{ color: "var(--status-verified)" }} />
-            <span>Bull Thesis (Strength: {bullScore.toFixed(1)}/10)</span>
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-            {debate.bullCase.arguments.map((arg: DebateArgument, idx: number) => (
-              <div key={idx} style={{ padding: "10px 12px", background: "var(--bg-card)", border: "1px solid var(--border-hairline)", borderRadius: "var(--radius-control)" }}>
-                <p style={{ fontSize: "13px", color: "var(--text-primary)", margin: "0 0 8px", lineHeight: 1.5 }}>
-                  "{arg.argument}"
-                </p>
-                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: arg.caveat ? "6px" : "0" }}>
-                  {arg.evidence.map((ev: { metric: string; value: string; reference: string }, eIdx: number) => (
-                    <button
-                      key={eIdx}
-                      type="button"
-                      className="argument-evidence-btn"
-                      onClick={() => onInspectCalculation(ev.reference)}
-                      title={`Trace reference ${ev.reference}`}
-                    >
-                      <span>{ev.metric}: <strong style={{ color: "var(--text-primary)" }}>{ev.value}</strong></span>
-                      <span style={{ color: "var(--accent)", marginLeft: "4px" }}>[{ev.reference}]</span>
-                    </button>
-                  ))}
-                </div>
-                {arg.caveat && (
-                  <p style={{ fontSize: "11px", color: "var(--text-muted)", margin: 0 }}>
-                    <em>Caveat:</em> {arg.caveat}
-                  </p>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Bear Case */}
-        <div className="debate-agent-card bear-case">
-          <div className="agent-title">
-            <TrendingDownIcon size={16} style={{ color: "var(--status-rejected)" }} />
-            <span>Bear Thesis (Strength: {bearScore.toFixed(1)}/10)</span>
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-            {debate.bearCase.arguments.map((arg: DebateArgument, idx: number) => (
-              <div key={idx} style={{ padding: "10px 12px", background: "var(--bg-card)", border: "1px solid var(--border-hairline)", borderRadius: "var(--radius-control)" }}>
-                <p style={{ fontSize: "13px", color: "var(--text-primary)", margin: "0 0 8px", lineHeight: 1.5 }}>
-                  "{arg.argument}"
-                </p>
-                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: arg.caveat ? "6px" : "0" }}>
-                  {arg.evidence.map((ev: { metric: string; value: string; reference: string }, eIdx: number) => (
-                    <button
-                      key={eIdx}
-                      type="button"
-                      className="argument-evidence-btn"
-                      onClick={() => onInspectCalculation(ev.reference)}
-                      title={`Trace reference ${ev.reference}`}
-                    >
-                      <span>{ev.metric}: <strong style={{ color: "var(--text-primary)" }}>{ev.value}</strong></span>
-                      <span style={{ color: "var(--accent)", marginLeft: "4px" }}>[{ev.reference}]</span>
-                    </button>
-                  ))}
-                </div>
-                {arg.caveat && (
-                  <p style={{ fontSize: "11px", color: "var(--text-muted)", margin: 0 }}>
-                    <em>Caveat:</em> {arg.caveat}
-                  </p>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Forensic Judge Synthesis */}
-      <div className="judge-synthesis-card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: "11px", color: "var(--text-muted)" }}>
-            Forensic Judge Verdict · Evidence Quality: {debate.judgeVerdict.evidenceQuality}
-          </span>
-          {debate.judgeVerdict.confidence && (
-            <span style={{ fontSize: "11px", color: "var(--accent)", fontFamily: "var(--font-mono)" }}>
-              Confidence: {debate.judgeVerdict.confidence}
+          {arg.origin === "ai_mock_verified" && (
+            <span className="debate-origin-tag" data-origin={arg.origin}>
+              Mock verified
             </span>
           )}
         </div>
 
-        <h3 className="judge-title">
-          {debate.judgeVerdict.mostImportantUnresolvedQuestion}
-        </h3>
+        <p className="debate-argument-text">{cleanDisplayStatement(arg.statement)}</p>
 
-        <p className="judge-text">
-          {debate.judgeVerdict.explanation}
-        </p>
+        {challengeContent && (
+          <div className="debate-challenge-row">
+            <span className="debate-challenge-label">Challenges:</span>
+            <div className="debate-challenge-links">{challengeContent}</div>
+          </div>
+        )}
 
-        {debate.judgeVerdict.unresolvedQuestionEvidenceRefs && debate.judgeVerdict.unresolvedQuestionEvidenceRefs.length > 0 && (
-          <div style={{ marginTop: "12px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "11px", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-              Cited evidence chain:
-            </span>
-            {debate.judgeVerdict.unresolvedQuestionEvidenceRefs.map((refId) => (
-              <button
-                key={refId}
-                type="button"
-                className="reference-chip"
-                onClick={() => onInspectCalculation(refId)}
+        <div className="debate-evidence-chips">
+          {primary.map((chip) => renderChipButton(arg.id, chip, "primary"))}
+        </div>
+
+        {inputs.length > 0 && (
+          <div className="debate-inputs-block">
+            <button
+              type="button"
+              className="debate-inputs-toggle"
+              aria-expanded={isExpanded}
+              aria-controls={inputPanelId}
+              onClick={() => toggleInputs(arg.id)}
+            >
+              <span>
+                {isExpanded
+                  ? `Hide ${inputs.length} source input${inputs.length === 1 ? "" : "s"}`
+                  : `Show ${inputs.length} source input${inputs.length === 1 ? "" : "s"}`}
+              </span>
+              <span className="debate-inputs-caret" aria-hidden="true">
+                {isExpanded ? "▴" : "▾"}
+              </span>
+            </button>
+            {isExpanded && (
+              <div
+                id={inputPanelId}
+                className="debate-inputs-grid"
+                role="region"
+                aria-label={`Source inputs for ${arg.id}`}
               >
-                [{refId}]
+                {inputs.map((chip) => renderChipButton(arg.id, chip, "input"))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <p className="debate-caveat">
+          <span>Note · </span>
+          {arg.caveat}
+        </p>
+      </article>
+    );
+  }
+
+  if (loading) {
+    return (
+      <section className="debate-panel" aria-busy="true" role="status">
+        <div className="debate-header">
+          <div>
+            <h2>Bull vs. Bear debate</h2>
+            <p className="debate-subtitle">
+              Loading evidence comparison for {data.displayName}…
+            </p>
+          </div>
+        </div>
+        <div className="skeleton-block debate-skeleton-lead" aria-hidden="true" />
+        <div className="skeleton-grid" aria-hidden="true">
+          <div className="skeleton-block" />
+          <div className="skeleton-block" />
+        </div>
+      </section>
+    );
+  }
+
+  if (error || !debate) {
+    return (
+      <section className="debate-panel" role="alert">
+        <h2>Bull vs. Bear debate</h2>
+        <div className="error-banner">
+          <div className="error-banner-head">
+            <AlertTriangleIcon size={18} />
+            <h3>Debate unavailable</h3>
+          </div>
+          <p>{error || "Could not load the evidence debate for this version."}</p>
+          <div className="error-actions">
+            {endpoint && (
+              <button
+                type="button"
+                className="error-primary"
+                onClick={() => setReloadToken((n) => n + 1)}
+              >
+                Retry debate
               </button>
-            ))}
+            )}
+            <button type="button" onClick={onOpenEvidence}>
+              Inspect raw evidence
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const badge = modeBadgeMeta(debate);
+  const balanceMeta = BALANCE_META[debate.judgeVerdict.balance];
+  const bullScore = debate.judgeVerdict.bullScore;
+  const bearScore = debate.judgeVerdict.bearScore;
+  const totalScore = bullScore + bearScore || 10;
+  const bullPct = Math.round((bullScore / totalScore) * 100);
+  const bearPct = 100 - bullPct;
+  const aiStatus = debate.aiStatus;
+  const isPublicFree = aiStatus?.mode === "public_free";
+  const publicState = aiStatus?.publicState;
+  const canRunFromBrowser = Boolean(
+    aiStatus?.canRunFromBrowser ??
+      (aiStatus?.mode === "local_preview" && aiStatus?.enabled && aiStatus?.ready && aiStatus?.freeOnly),
+  );
+  const showRunButton =
+    canRunFromBrowser &&
+    publicState !== "running" &&
+    publicState !== "budget_reached" &&
+    !(isPublicFree && debate.status === "complete" && debate.mode === "ai_verified");
+  const isAuthenticatedMode = aiStatus?.mode === "authenticated";
+  const isMockPreview = debate.mode === "ai_mock_verified";
+  const isInterpretation =
+    debate.judgeVerdict.evidenceQualityBasis === "ai_interpretation" ||
+    debate.judgeVerdict.origin !== "deterministic";
+  const hasStageIssue = (["bull", "bear", "judge"] as DebateStageName[]).some((n) =>
+    ["rejected", "failed"].includes(debate.stages[n].state),
+  );
+
+  const judgeEvidenceItems =
+    debate.judgeVerdict.unresolvedQuestionEvidence &&
+    debate.judgeVerdict.unresolvedQuestionEvidence.length > 0
+      ? debate.judgeVerdict.unresolvedQuestionEvidence
+      : debate.judgeVerdict.unresolvedQuestionEvidenceRefs.map((ref) => {
+          const human = resolveHumanRef(data, ref);
+          return { ref, label: human.label, period: human.period ?? "", value: "" };
+        });
+
+  return (
+    <section className="debate-panel" aria-label="Three-stage Bull, Bear, and Judge evidence debate">
+      <div className="debate-header">
+        <div>
+          <h2>Bull vs. Bear debate</h2>
+          <p className="debate-subtitle">
+            Both sides grounded in this saved filing snapshot. Numbers are checked against filings;
+            polarity and balance are interpretive, never investment advice.
+          </p>
+        </div>
+        <div className="debate-badge-stack">
+          <span className="debate-mode-badge" data-tone={badge.tone}>
+            {badge.tone === "verified" ? (
+              <CheckIcon size={14} />
+            ) : badge.tone === "warning" ? (
+              <AlertTriangleIcon size={14} />
+            ) : (
+              <ActivityIcon size={14} />
+            )}
+            <span>{badge.label}</span>
+          </span>
+          {debate.cached && <span className="debate-cache-note">Cached for this version</span>}
+        </div>
+      </div>
+
+      {/* Takeaway FIRST: Judge assessment leads on desktop & mobile */}
+      <div className="debate-judge-card">
+        <div className="debate-judge-top">
+          <div className="debate-judge-heading">
+            <ScaleIcon size={18} />
+            <strong>Key takeaway</strong>
+          </div>
+          <div className="debate-judge-pills">
+            <span className="debate-balance-pill" data-tone={balanceMeta.tone}>
+              {balanceMeta.label}
+            </span>
+            <span
+              className="debate-quality-pill"
+              title={
+                isInterpretation
+                  ? "Judge interpretive assessment of available disclosures — not proof or an audit."
+                  : "Deterministic coverage indicator based on available core annual calculations — not proof."
+              }
+            >
+              {isInterpretation
+                ? `Judge interpretation: ${debate.judgeVerdict.evidenceQuality}`
+                : `Deterministic coverage: ${debate.judgeVerdict.evidenceQuality}`}
+            </span>
+          </div>
+        </div>
+
+        <div className="debate-judge-question-box">
+          <span className="debate-judge-kicker">Most important question to check in filings</span>
+          <h3 className="debate-judge-question">
+            {debate.judgeVerdict.mostImportantUnresolvedQuestion}
+          </h3>
+          {judgeEvidenceItems.length > 0 && (
+            <div className="debate-judge-refs">
+              <span>Related evidence:</span>
+              {judgeEvidenceItems.map((item) => {
+                const text = item.period ? `${item.label} · ${item.period}` : item.label;
+                return (
+                  <button
+                    key={item.ref}
+                    type="button"
+                    className="debate-ref-chip"
+                    onClick={() => onInspectRef(item.ref)}
+                    aria-label={`Inspect ${item.label}${item.period ? ` for ${item.period}` : ""}${item.value ? ` (${item.value})` : ""}`}
+                  >
+                    {text}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <p className="debate-judge-finding">{debate.judgeVerdict.explanation}</p>
+
+        <div className="debate-meter">
+          <div className="debate-meter-labels">
+            <span className="debate-bull-text">
+              Bull baseline {bullScore.toFixed(1)}/10 ({bullPct}%)
+            </span>
+            <span className="debate-bear-text">
+              Bear baseline {bearScore.toFixed(1)}/10 ({bearPct}%)
+            </span>
+          </div>
+          <div className="debate-meter-track" aria-hidden="true">
+            <div className="debate-meter-bull" style={{ width: `${bullPct}%` }} />
+            <div className="debate-meter-bear" style={{ width: `${bearPct}%` }} />
+          </div>
+          <div className="debate-meter-caption">
+            <span>
+              {isInterpretation
+                ? "Deterministic coverage baseline (1.0–9.5) · separate from Judge reading"
+                : "Evidence-coverage baseline (1.0–9.5)"}
+            </span>
+            <span>Not a price target or rating</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Balanced side-by-side Bull vs Bear reading columns */}
+      <div className="debate-columns">
+        <section className="debate-column" data-side="bull" aria-label="Bull case">
+          <div className="debate-column-head">
+            <div className="debate-column-title">
+              <TrendingUpIcon size={17} />
+              <h3>Bull case</h3>
+            </div>
+            <span className="debate-column-count">
+              {debate.bullCase.arguments.length}{" "}
+              {debate.bullCase.arguments.length === 1 ? "point" : "points"}
+            </span>
+          </div>
+          <p className="debate-column-summary">{debate.bullCase.summary}</p>
+          {debate.bullCase.arguments.length > 0 ? (
+            <div className="debate-argument-list">
+              {debate.bullCase.arguments.map((arg, idx) =>
+                renderArgument(arg, "bull", idx, debate.bullCase.arguments),
+              )}
+            </div>
+          ) : (
+            <p className="debate-empty">
+              No favorable evidence met criteria in this saved version.
+            </p>
+          )}
+        </section>
+
+        <section className="debate-column" data-side="bear" aria-label="Bear case">
+          <div className="debate-column-head">
+            <div className="debate-column-title">
+              <TrendingDownIcon size={17} />
+              <h3>Bear case</h3>
+            </div>
+            <span className="debate-column-count">
+              {debate.bearCase.arguments.length}{" "}
+              {debate.bearCase.arguments.length === 1 ? "point" : "points"}
+            </span>
+          </div>
+          <p className="debate-column-summary">{debate.bearCase.summary}</p>
+          {debate.bearCase.arguments.length > 0 ? (
+            <div className="debate-argument-list">
+              {debate.bearCase.arguments.map((arg, idx) =>
+                renderArgument(arg, "bear", idx, debate.bullCase.arguments),
+              )}
+            </div>
+          ) : (
+            <p className="debate-empty">
+              No risk or divergence assertions triggered on available annual filings. Absence of
+              flags does not rule out undisclosed risks.
+            </p>
+          )}
+        </section>
+      </div>
+
+      {/* Compact AI execution / fallback strip */}
+      <div className="debate-control-bar" role="status" aria-live="polite">
+        <div className="debate-notice">
+          <InfoIcon size={16} />
+          <div>
+            <p>{runError || debate.notice}</p>
+            {isMockPreview && (
+              <p className="debate-notice-sub">
+                Mock preview only — generated with injected test doubles, not live AI.
+              </p>
+            )}
+            {aiStatus?.budgetNote && (
+              <p className="debate-notice-sub">{aiStatus.budgetNote}</p>
+            )}
+            {!canRunFromBrowser && !(publicState === "budget_reached" && aiStatus?.budgetNote) && (
+              <p className="debate-notice-sub">
+                {publicState === "budget_reached"
+                  ? "The shared daily free limit has been reached. The filing-backed comparison remains ready to read."
+                  : publicState === "running"
+                    ? `AI analysis is already running${aiStatus?.retryAfterSeconds ? ` — try again in about ${aiStatus.retryAfterSeconds}s.` : "."}`
+                    : isAuthenticatedMode
+                      ? aiStatus?.enabled
+                        ? "Server-to-server authenticated mode is active. Browser runs are disabled."
+                        : aiStatus?.reason || "Authenticated mode is blocked by free-only routing or missing eligible routes."
+                      : aiStatus && !aiStatus.freeOnly
+                        ? "Paid AI routes are blocked on this server; free-only policy is required."
+                        : "Works without AI. Optional public AI analysis stays off until configured."}
+              </p>
+            )}
+          </div>
+        </div>
+        {showRunButton && (
+          <div className="debate-actions">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={running}
+              onClick={runAIDebate}
+            >
+              {running
+                ? "Running AI analysis…"
+                : debate.status === "complete"
+                  ? "Re-run AI analysis"
+                  : debate.status === "fallback"
+                    ? "Run AI analysis"
+                    : "Retry AI analysis"}
+            </button>
+            {running && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => runAbortRef.current?.abort()}
+              >
+                Cancel
+              </button>
+            )}
           </div>
         )}
       </div>
+
+      {/* Missing evidence stays visibly disclosed */}
+      {debate.missingEvidence.length > 0 && (
+        <details className="debate-missing" open>
+          <summary>Missing or excluded evidence ({debate.missingEvidence.length})</summary>
+          <ul>
+            {debate.missingEvidence.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {/* Technical stage & model telemetry tucked cleanly behind progressive disclosure */}
+      <details className="debate-details-disclosure" open={running || hasStageIssue || undefined}>
+        <summary>Pipeline details, models &amp; snapshot metadata</summary>
+        <ol className="debate-stages" aria-label="Three-stage pipeline status">
+          {(["bull", "bear", "judge"] as DebateStageName[]).map((stageName) => {
+            const st = debate.stages[stageName];
+            const displayState = running ? "running" : st.state;
+            const model = modelLabel(st);
+            return (
+              <li key={stageName} className="debate-stage-card" data-state={displayState}>
+                <div className="debate-stage-top">
+                  <strong>{STAGE_LABEL[stageName]}</strong>
+                  <span className="debate-stage-state" data-state={displayState}>
+                    {running ? (
+                      "Running…"
+                    ) : st.state === "verified" ? (
+                      <>
+                        <CheckIcon size={12} /> {STAGE_STATE_TEXT[st.state]}
+                      </>
+                    ) : st.state === "rejected" || st.state === "failed" ? (
+                      <>
+                        <XIcon size={12} /> {STAGE_STATE_TEXT[st.state]}
+                      </>
+                    ) : (
+                      STAGE_STATE_TEXT[st.state]
+                    )}
+                  </span>
+                </div>
+                <p className="debate-stage-meta">
+                  {running
+                    ? stageName === "bull"
+                      ? "Selecting supported favorable claims…"
+                      : stageName === "bear"
+                        ? "Testing Bull against risk evidence…"
+                        : "Weighing verified arguments…"
+                    : st.reason
+                      ? st.reason
+                      : `${st.claimCount} verified ${stageName === "judge" ? "citation" : "claim"}${st.claimCount === 1 ? "" : "s"}`}
+                </p>
+                {model && !running && <span className="debate-stage-model">{model}</span>}
+              </li>
+            );
+          })}
+        </ol>
+        <p className="debate-scope-footer" data-run-id={debate.runId}>
+          {debate.scopeNote} Snapshot · <span className="mono">{debate.runId}</span>
+        </p>
+      </details>
     </section>
   );
-};
+}
