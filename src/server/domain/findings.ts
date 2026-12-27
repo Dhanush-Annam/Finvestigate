@@ -1,3 +1,4 @@
+import { displayCalculationValue } from "../../shared/utils/format.js";
 import type { Calculation, Observation, Finding } from "../../shared/types/index.js";
 
 export type AnomalyRule =
@@ -17,8 +18,28 @@ export type Anomaly = {
 
 const valueOf = (calculations: Calculation[], metric: string) => calculations.find((item) => item.metric === metric);
 
+export function signalCoverage(calculations: Calculation[]) {
+  const numeric = (metric: string) => Number.isFinite(valueOf(calculations,metric)?.value);
+  const income = "netIncome_growth_yoy", cash = "operatingCashFlow_growth_yoy";
+  const transition = (metric: string) => valueOf(calculations,metric)?.formula.startsWith("sign_flip");
+  const tests: [string, boolean][] = [
+    ["Earnings and cash growth", numeric(income) && numeric(cash)],
+    ["Receivables and revenue", numeric("receivables_growth_yoy") && numeric("revenue_growth_yoy")],
+    ["Free cash flow", numeric("free_cash_flow")],
+    ["Cash conversion", numeric("cash_conversion_ratio")],
+    ["Capital spending", numeric("capex_to_ocf_ratio")],
+    ["Earnings and cash direction", !!((numeric(income) || transition(income)) && (numeric(cash) || transition(cash)))],
+  ];
+  const unavailable = tests.filter(([,ok])=>!ok).map(([name])=>name);
+  return {evaluated:tests.length-unavailable.length, unavailable};
+}
+
 export function detectAnomalies(company: string, calculations: Calculation[]): Anomaly[] {
   const anomalies: Anomaly[] = [];
+  if (calculations.some(c => c.company !== company ||
+      c.period.endDate !== calculations[0].period.endDate || c.period.label !== calculations[0].period.label ||
+      c.period.kind !== "annual" || (c.value !== null && !Number.isFinite(c.value))))
+    throw Error("Signal inputs must belong to one issuer and annual period.");
 
   // 1. Earnings–Cash Divergence (cash_flow_quality_divergence)
   // Trigger: OCF growth trails Net Income growth by > 10 percentage points (0.10)
@@ -29,7 +50,7 @@ export function detectAnomalies(company: string, calculations: Calculation[]): A
     operatingCashFlow &&
     netIncome.value !== null &&
     operatingCashFlow.value !== null &&
-    operatingCashFlow.value < netIncome.value - 0.10
+    operatingCashFlow.value < netIncome.value - 0.10 - Number.EPSILON
   ) {
     const periodLabel = netIncome.period.label;
     anomalies.push({
@@ -39,14 +60,14 @@ export function detectAnomalies(company: string, calculations: Calculation[]): A
       observation: {
         observationId: `OBS-cash-flow-${periodLabel}`,
         company,
-        description: `Operating cash flow growth trailed net income growth by >10pp in ${periodLabel}.`,
+        description: `Operating cash flow growth trailed net income growth by more than 10 percentage points in ${periodLabel}.`,
         calculationIds: [netIncome.calcId, operatingCashFlow.calcId],
         signalName: "Earnings–Cash Divergence",
         threshold: ">10 percentage points gap",
         financialRationale:
-          "Reported accounting earnings are growing materially faster than cash receipts, suggesting non-cash accruals or customer payment delays.",
+          "Earnings and operating cash flow changed at different rates. Working capital and noncash items can explain the gap.",
         whatToInvestigateNext:
-          "Inspect the Cash Flow Statement working-capital adjustments to determine which asset or liability accounts created the divergence.",
+          "Inspect the Cash Flow Statement for working-capital adjustments and changes in noncash expenses.",
         type: "OBSERVATION",
       },
     });
@@ -61,7 +82,7 @@ export function detectAnomalies(company: string, calculations: Calculation[]): A
     revenue &&
     receivables.value !== null &&
     revenue.value !== null &&
-    receivables.value > revenue.value + 0.10
+    receivables.value > revenue.value + 0.10 + Number.EPSILON
   ) {
     const periodLabel = revenue.period.label;
     anomalies.push({
@@ -71,14 +92,16 @@ export function detectAnomalies(company: string, calculations: Calculation[]): A
       observation: {
         observationId: `OBS-receivables-${periodLabel}`,
         company,
-        description: `Receivables grew materially faster than revenue in ${periodLabel}.`,
+        description: company==="TCS"
+          ? `Combined billed and unbilled current trade receivables grew faster than revenue in ${periodLabel}.`
+          : `Receivables growth exceeded revenue growth by more than 10 percentage points in ${periodLabel}.`,
         calculationIds: [receivables.calcId, revenue.calcId],
         signalName: "Receivables–Revenue Divergence",
         threshold: ">10 percentage points gap",
         financialRationale:
-          "Uncollected customer invoices expanded faster than top-line sales, which can signal channel stuffing, extended credit terms, or customer collection friction.",
+          "Billing dates and payment terms can shift collections across the year-end boundary.",
         whatToInvestigateNext:
-          "Review customer credit terms and Days Sales Outstanding (DSO) aging buckets in the 10-K footnote disclosures.",
+          company==="TCS" ? "Check invoice timing for unbilled balances separately from the age of billed receivables." : "Review customer credit terms, receivables aging and Days Sales Outstanding (DSO).",
         type: "OBSERVATION",
       },
     });
@@ -101,7 +124,7 @@ export function detectAnomalies(company: string, calculations: Calculation[]): A
         signalName: "Negative Free Cash Flow",
         threshold: "< $0 (or < ₹0)",
         financialRationale:
-          "Operating cash generation was insufficient to cover capital expenditures, requiring external liquidity, debt drawdowns, or cash reserve depletion.",
+          "Operating cash flow fell short of reported purchases. The difference does not establish how the company financed them.",
         whatToInvestigateNext:
           "Evaluate debt maturity profiles and liquidity buffers to determine if external capital raises will be needed.",
         type: "OBSERVATION",
@@ -165,7 +188,7 @@ export function detectAnomalies(company: string, calculations: Calculation[]): A
     const niTurnedProfitable = netIncome.formula.startsWith("sign_flip (turned profitable)");
     const niGrewRapidly = netIncome.value !== null && netIncome.value > 0.20;
     const ocfContracted = operatingCashFlow.value !== null && operatingCashFlow.value < 0;
-    const ocfSwungToLoss = operatingCashFlow.formula.startsWith("sign_flip (swung to loss)");
+    const ocfSwungToLoss = /^sign_flip \((swung to loss|decreased)\)/.test(operatingCashFlow.formula);
 
     if ((niTurnedProfitable || niGrewRapidly) && (ocfContracted || ocfSwungToLoss)) {
       const periodLabel = netIncome.period.label;
@@ -184,9 +207,9 @@ export function detectAnomalies(company: string, calculations: Calculation[]): A
           signalName: "Earnings–Cash Disconnect",
           threshold: "Net Income turned profitable or grew >20% while OCF contracted",
           financialRationale:
-            "A stark disconnect between surging accounting profit and contracting operational cash flow is a premier forensic warning sign.",
+            "Working capital and one-time items can affect profit and cash flow differently.",
           whatToInvestigateNext:
-            "Check non-operating income, one-off tax benefits, and deferred revenue movements in the 10-K notes.",
+            "Check non-operating income, one-off tax benefits, and deferred revenue movements in the annual filing.",
           type: "OBSERVATION",
         },
       });
@@ -222,22 +245,11 @@ export function generateFindingsFromAnomalies(
       claim: anomaly.observation.description,
       evidence: anomaly.calculationIds.map((id) => {
         const calc = calculations.find((c) => c.calcId === id);
-        let valStr = "N/A";
-        if (calc) {
-          if (calc.formula.startsWith("sign_flip")) {
-            const match = calc.formula.match(/^sign_flip \(([^)]+)\)/);
-            valStr = match ? match[1] : "sign flip";
-          } else if (calc.value !== null) {
-            if (calc.unit === "PERCENT") valStr = `${(calc.value * 100).toFixed(1)}%`;
-            else if (calc.unit === "RATIO") valStr = `${calc.value.toFixed(2)}x`;
-            else if (calc.unit === "INR") valStr = `₹${(calc.value / 10_000_000).toFixed(0)} Cr`;
-            else valStr = `$${(calc.value / 1_000_000_000).toFixed(1)}B`;
-          }
-        }
+        if (!calc || calc.company !== ticker) throw Error("Signal references missing or unrelated evidence.");
         return {
           evidenceKind: "calculation" as const,
-          metric: calc ? calc.metric : "Metric",
-          value: valStr,
+          metric: calc.metric,
+          value: displayCalculationValue(calc),
           calculationRef: id,
         };
       }),
@@ -248,8 +260,8 @@ export function generateFindingsFromAnomalies(
       status: "requires_investigation",
       category,
       contradictoryEvidence: isDomesticIndian
-        ? "Curated primary-source annual figures reflect broad annual totals; further quarterly analysis is recommended."
-        : "Live EDGAR annual figures reflect broad annual totals; further quarterly analysis is recommended.",
+        ? "Annual totals can hide seasonal changes. Check the quarterly filings for timing differences."
+        : "Annual figures alone cannot establish a cause. Compare the quarterly disclosures.",
       signalName: anomaly.observation.signalName,
       threshold: anomaly.observation.threshold,
       financialRationale: anomaly.observation.financialRationale,

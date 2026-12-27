@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AssertionSchema, type Assertion, type CheckResult } from "../../shared/assertions.js";
-import { labelFor, displayValue } from "../../shared/utils/format.js";
+import { displayCalculationValue, labelFor, displayValue } from "../../shared/utils/format.js";
 import { annual, compatible, follows, reported } from "./annual-inputs.js";
 import type { Investigation } from "../types/index.js";
 
@@ -46,8 +46,8 @@ export function checkAssertion(report: Investigation, candidate: unknown): Check
   const result = checkPoint(report,current);
   if (!result.pass) return result;
   const title = company + " " + labelFor(current.metric);
-  const amount = (p: Point) => displayValue(p.value,p.unit) + " in " + p.period.label;
-  if (!comparison) return {pass:true, statement:title + " was " + amount(current) + ".",
+  const amount = (p: Point) => displayCalculationValue({...p,formula:""}) + " in " + p.period.label;
+  if (!comparison) return {pass:true, statement:title + (["assets","liabilities","receivables"].includes(current.metric) ? " were " : " was ") + amount(current) + ".",
     references:[...new Set([current.refId,...result.inputs])]};
   const {prior,direction} = comparison;
   const before = checkPoint(report,prior);

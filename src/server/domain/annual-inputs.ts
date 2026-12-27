@@ -12,7 +12,13 @@ export function consecutive(current: Period, prior: Period) {
     Number(current.label.slice(2)) - Number(prior.label.slice(2)) === 1;
 }
 
-export type Reported = Fact & { value: number; unit: "USD" | "INR" | "SHARES" };
+export type Reported = Fact & { value: number; unit: "USD" | "INR" | "SHARES" | "USD_PER_SHARE" };
+
+export function validUnit(metric: string, unit: string, currency?: string) {
+  if (["commonSharesIssued","sharesOutstanding"].includes(metric)) return unit === "SHARES";
+  if (metric === "closingPrice") return unit === "USD_PER_SHARE" && (!currency || currency === "USD");
+  return ["USD","INR"].includes(unit) && (!currency || currency === unit);
+}
 
 export function reported(company: string, facts: Fact[], metric: string, period: Period): Reported | undefined {
   if (!annual(period)) return;
@@ -21,7 +27,7 @@ export function reported(company: string, facts: Fact[], metric: string, period:
   const row = rows[0];
   if (rows.length !== 1 || !row.factId || row.period.endDate !== period.endDate ||
       row.availability !== "reported" || !Number.isFinite(row.value) ||
-      (metric === "commonSharesIssued" ? row.unit !== "SHARES" : !["USD","INR"].includes(row.unit)) || facts.filter(f => f.factId === row.factId).length !== 1) return;
+      !validUnit(metric,row.unit) || facts.filter(f => f.factId === row.factId).length !== 1) return;
   const meta = row.provenance;
   if (meta && (meta.scale <= 0 || meta.originalValue * meta.scale !== row.value)) return;
   if (meta?.startDate) {
@@ -32,7 +38,11 @@ export function reported(company: string, facts: Fact[], metric: string, period:
 }
 
 export function compatible(a: Reported, b: Reported) {
-  return (a.unit === b.unit || a.unit === "SHARES" || b.unit === "SHARES") && a.provenance?.taxonomy === b.provenance?.taxonomy &&
+  const price = a.metric === "closingPrice" ? a : b.metric === "closingPrice" ? b : null;
+  const other = price === a ? b : a;
+  return (price ? price.unit === "USD_PER_SHARE" && price.provenance?.taxonomy === "market" &&
+    other.provenance?.taxonomy === "us-gaap" && ["USD","SHARES"].includes(other.unit) :
+    (a.unit === b.unit || a.unit === "SHARES" || b.unit === "SHARES") && a.provenance?.taxonomy === b.provenance?.taxonomy) &&
     (!a.runId || !b.runId || a.runId === b.runId) &&
     (a.period.endDate !== b.period.endDate || !a.provenance?.startDate || !b.provenance?.startDate ||
       a.provenance.startDate === b.provenance.startDate);

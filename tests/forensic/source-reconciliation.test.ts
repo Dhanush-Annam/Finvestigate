@@ -20,12 +20,12 @@ describe("Source-Data Reconciliation & Provenance Audit", () => {
       if (company==="AAPL") expect(rows[1].value).toBe(9447e6);
       expect(report.calculations.find(c=>c.metric==="free_cash_flow")?.value).toBe(fcf*1e6);
       expect(report.debate).toBeUndefined();
-      expect(report.screening?.filter(s=>s.status==="available").map(s=>s.name)).toEqual(["Cash-flow accrual ratio"]);
+      expect(report.screening?.filter(s=>s.status==="available").map(s=>s.name)).toEqual(company==="AAPL" ? ["Beneish M-score","Cash-flow accrual ratio","Piotroski F-score"] : ["Cash-flow accrual ratio"]);
     }
   });
 
   it("scales only reconciled consolidated figures from INR crore", () => {
-    for (const [company,expected] of [["INFY",[162990,153670,26750,26248,35694,25210]],["TCS",[255324,240893,48553,45908]]] as const) {
+    for (const [company,expected] of [["INFY",[178650,162990,29474,26750,33986,35694,2727,2237,155967,148903,35234,31158,52322,42850,10348,9850]],["TCS",[267021,255324,49454,48797,52094,48908,3670,2917,182372,159629,57630,50142,10084,8904,60914,53001,12980,10857]]] as const) {
       const facts=fetchDomesticIndianFacts(company)!;
       expect(facts.map(f=>f.value)).toEqual(expected.map(v=>v*1e7));
       for (const fact of facts) {

@@ -1,4 +1,6 @@
+import {financialSector} from "../../shared/financial.js";
 import { compatible, follows, reported, type Reported } from "./annual-inputs.js";
+import { REVIEWED_MODEL_ADAPTATIONS } from "./reviewed-overrides.js";
 import type { Calculation, Fact, Period } from "../../shared/types/index.js";
 
 type Metric = "revenue" | "netIncome" | "operatingCashFlow" | "capex" | "receivables";
@@ -34,7 +36,7 @@ function numberFor(facts: Fact[], metric: Metric, period: Period): Fact | undefi
 function growthCalculation(
   id: string,
   company: string,
-  metric: Metric,
+  metric: string,
   current: Reported,
   previous: Reported,
 ): Calculation {
@@ -69,7 +71,7 @@ export async function loadPeerFacts(peerTickers: string[]): Promise<Map<string, 
 
 export function buildCoreCalculations(company: string, facts: Fact[], currentPeriod: Period, priorPeriod: Period): Calculation[] {
   const calculations: Calculation[] = [];
-  const metrics: Metric[] = ["revenue", "netIncome", "operatingCashFlow", "receivables"];
+  const metrics = financialSector(facts) ? [...new Set(facts.map(f=>f.metric))] : ["revenue", "netIncome", "operatingCashFlow", "receivables"];
   const normalizedCompany = company.toUpperCase();
 
   for (const metric of metrics) {
@@ -77,6 +79,50 @@ export function buildCoreCalculations(company: string, facts: Fact[], currentPer
     const previous = reported(company, facts, metric, priorPeriod);
     if (current && previous && compatible(current, previous) && follows(current, priorPeriod)) {
       calculations.push(growthCalculation(`CALC-${normalizedCompany}-${metric}-growth-${current.period.label}`, company, metric, current, previous));
+    }
+  }
+
+  if(financialSector(facts)){
+    const ratios=[
+      ["advancesToDeposits","advances","deposits"],
+      ["interestCostShare","interestExpense","interestEarned"],
+      ["underwritingShare","underwritingProfit","earnedPremium"],
+      ["benefitsShare","benefitsPaid","netPremium"],
+      ["claimsShare","policyBenefits","earnedPremium"],
+      ["interestShare","netInterestIncome","noninterestIncome"]
+    ];
+    for(const [metric,left,right] of ratios){
+      for(const period of [currentPeriod,priorPeriod]){
+        const a=reported(company,facts,left,period),b=reported(company,facts,right,period);
+        if(!a||!b||!compatible(a,b)) continue;
+        const total=metric==="interestShare";
+        const denominator=total?a.value+b.value:b.value;
+        if(denominator<=0) continue;
+        calculations.push({company,period,metric,calcId:"CALC-"+company+"-"+metric+"-"+period.label,
+          value:a.value/denominator,unit:"PERCENT",type:"CALCULATION",inputFactIds:[a.factId,b.factId],
+          formula:total?"Net interest income / (net interest income + noninterest income)":left+" / "+right});
+      }
+    }
+    return calculations;
+  }
+
+  // TCS discloses two current trade balances. Keep the four source
+  // amounts separate and compute growth on the sums, never on billed alone.
+  const tcsSplit = REVIEWED_MODEL_ADAPTATIONS.tcsSplitReceivables;
+  if(company===tcsSplit.company && !facts.some(f=>f.metric==="receivables")){
+    const a=reported(company,facts,tcsSplit.components[0],currentPeriod);
+    const b=reported(company,facts,tcsSplit.components[1],currentPeriod);
+    const c=reported(company,facts,tcsSplit.components[0],priorPeriod);
+    const d=reported(company,facts,tcsSplit.components[1],priorPeriod);
+    if(a && b && c && d && follows(a,priorPeriod) &&
+       [a,b,c,d].every(f=>f.unit==="INR" && f.value>=0 && compatible(a,f) && compatible(c,f))){
+      calculations.push({
+        calcId:"CALC-TCS-receivables-growth-"+currentPeriod.label,company,
+        metric:"receivables_growth_yoy",period:currentPeriod,
+        formula:"(Current billed + unbilled trade receivables) / (prior billed + unbilled trade receivables) − 1",
+        inputFactIds:[a.factId,b.factId,c.factId,d.factId],
+        value:computeGrowth(a.value+b.value,c.value+d.value).value,unit:"PERCENT",type:"CALCULATION"
+      });
     }
   }
 
@@ -91,7 +137,9 @@ export function buildCoreCalculations(company: string, facts: Fact[], currentPer
       company,
       metric: "free_cash_flow",
       period: currentPeriod,
-      formula: "operating_cash_flow - capex",
+      formula: company === REVIEWED_MODEL_ADAPTATIONS.infosysCapexFormula.company
+        ? REVIEWED_MODEL_ADAPTATIONS.infosysCapexFormula.formula
+        : "operating_cash_flow - capex",
       inputFactIds: [operatingCashFlow.factId, capex.factId],
       value: operatingCashFlow.value - capex.value,
       unit: currencyUnit,

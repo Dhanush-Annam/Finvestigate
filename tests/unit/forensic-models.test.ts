@@ -102,11 +102,37 @@ describe("Accounting screens",()=>{
       const calc=report.calculations.find(c=>c.metric==="sloan_accrual_ratio")!;
       expect(calc.value).toBeCloseTo(expected,12);
       expect(calc.inputFactIds).toHaveLength(4);
-      expect(report.screening?.filter(s=>s.status==="available").map(s=>s.calcId)).toEqual([calc.calcId]);
+      expect(report.screening?.filter(s=>s.status==="available").map(s=>s.calcId)).toEqual(ticker === "AAPL" ?
+        ["CALC-AAPL-beneish_m_score-FY2025",calc.calcId,"CALC-AAPL-piotroski_f_score-FY2025"] : [calc.calcId]);
     });
-  it.each(["INFY","TCS"])("does not infer assets or award missing points for %s",async ticker=>{
+  it.each(["INFY","TCS"])("uses consolidated balances and withholds unsupported scores for %s",async ticker=>{
     const report=await runFullPipeline(ticker);
     expect(report.screening).toHaveLength(4);
-    expect(report.screening!.every(s=>!s.calcId && s.reasons.length)).toBe(true);
+    expect(report.screening!.filter(s=>s.calcId).map(s=>s.name)).toEqual(["Cash-flow accrual ratio"]);
+    expect(report.screening!.filter(s=>!s.calcId).every(s=>s.reasons.length)).toBe(true);
+    expect(report.calculations.find(c=>c.metric==="free_cash_flow")?.value).toBe((ticker==="TCS"?48424:31259)*1e7);
   });
+});
+
+it.each([
+  ["AAPL","beneish_m_score",-2.228831975938],
+  ["AAPL","piotroski_f_score",7],
+  ["INTC","altman_z_score",1.2*(63688-31575)/211429 + 1.4*48983/211429 +
+    3.3*(1557+1091)/211429 + .6*4994*36.20/(211429-126360) + 52853/211429],
+] as const)("traces every %s %s input and withholds a partial score",async(company,metric,expected)=>{
+  const report = await runFullPipeline(company);
+  const calculation = report.calculations.find(c=>c.metric===metric)!;
+  expect(calculation.value).toBeCloseTo(expected,10);
+  const periods = report.facts.filter(f=>f.metric==="revenue").map(f=>f.period);
+  const score = (facts:Fact[])=>runForensicSuite(company,facts,periods,
+    company==="INTC"?"listed-manufacturer":"nonfinancial").calculations.find(c=>c.metric===metric);
+  for (const id of calculation.inputFactIds) {
+    expect(report.facts.find(f=>f.factId===id)?.sourceUrl).toMatch(/^https:/);
+    expect(score(report.facts.filter(f=>f.factId!==id))).toBeUndefined();
+  }
+  if (company==="INTC") {
+    const price=report.facts.find(f=>f.metric==="closingPrice")!;
+    price.provenance!.asOf="2024-12-27";
+    expect(score(report.facts)).toBeUndefined();
+  }
 });

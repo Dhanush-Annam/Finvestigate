@@ -3,7 +3,7 @@ import type { Calculation, Debate, Fact, Finding } from "../../../shared/types/i
 import { calculateFundamentalScores } from "../../domain/fundamental-scorer.js";
 
 export function generateLiveDebate(
-  company: string,
+  _company: string,
   displayName: string,
   calculations: Calculation[],
   findings: Finding[],
@@ -13,15 +13,18 @@ export function generateLiveDebate(
   const ocfGrowth = calculations.find((c) => c.metric === "operatingCashFlow_growth_yoy");
   const niGrowth = calculations.find((c) => c.metric === "netIncome_growth_yoy");
   const arGrowth = calculations.find((c) => c.metric === "receivables_growth_yoy");
-
   const fcfCalc = calculations.find((c) => c.metric === "free_cash_flow");
 
   const bullArguments = [];
   const bearArguments = [];
 
-  const formatGrowthVal = (c?: Calculation) => c ? displayCalculationValue(c) : "Unavailable";
+  const formatGrowthVal = (c?: Calculation) => (c ? displayCalculationValue(c) : "Unavailable");
+  const firstReportedFact = facts?.find((f) => f.availability === "reported" && f.value !== null);
 
-  if (revGrowth && (revGrowth.value !== null ? revGrowth.value > 0 : revGrowth.formula.includes("turned profitable"))) {
+  if (
+    revGrowth &&
+    (revGrowth.value !== null ? revGrowth.value > 0 : revGrowth.formula.includes("turned profitable"))
+  ) {
     bullArguments.push({
       argument: `${displayName} achieved positive revenue performance YoY in ${revGrowth.period.label}.`,
       evidence: [{ metric: "Revenue growth", value: formatGrowthVal(revGrowth), reference: revGrowth.calcId }],
@@ -37,7 +40,10 @@ export function generateLiveDebate(
     });
   }
 
-  if (ocfGrowth && (ocfGrowth.value !== null ? ocfGrowth.value > 0 : ocfGrowth.formula.includes("turned profitable"))) {
+  if (
+    ocfGrowth &&
+    (ocfGrowth.value !== null ? ocfGrowth.value > 0 : ocfGrowth.formula.includes("turned profitable"))
+  ) {
     bullArguments.push({
       argument: `Operating cash flow expanded in ${ocfGrowth.period.label}, supporting cash generation.`,
       evidence: [{ metric: "Operating cash-flow growth", value: formatGrowthVal(ocfGrowth), reference: ocfGrowth.calcId }],
@@ -46,21 +52,41 @@ export function generateLiveDebate(
   }
 
   if (bullArguments.length === 0) {
-    const baselineCalc = calculations[0];
-    bullArguments.push({
-      argument: `${displayName} maintains active operations and verified 10-K disclosures for ${baselineCalc?.period.label || "the current fiscal period"}.`,
-      evidence: [
-        {
-          metric: baselineCalc ? labelForMetric(baselineCalc.metric) : "Reporting status",
-          value: formatGrowthVal(baselineCalc),
-          reference: baselineCalc?.calcId || "FACT",
-        },
-      ],
-      caveat: "Reported data availability does not establish financial growth momentum.",
-    });
+    const baselineCalc = calculations.find((c) => c.value !== null);
+    if (baselineCalc) {
+      bullArguments.push({
+        argument: `${displayName} maintains reported annual disclosures for ${baselineCalc.period.label}.`,
+        evidence: [
+          {
+            metric: labelForMetric(baselineCalc.metric),
+            value: formatGrowthVal(baselineCalc),
+            reference: baselineCalc.calcId,
+          },
+        ],
+        caveat: "Reported data availability does not establish financial growth momentum.",
+      });
+    } else if (firstReportedFact) {
+      bullArguments.push({
+        argument: `${displayName} maintains reported annual disclosures for ${firstReportedFact.period.label}.`,
+        evidence: [
+          {
+            metric: labelForMetric(firstReportedFact.metric),
+            value: displayCalculationValue({ value: firstReportedFact.value, unit: firstReportedFact.unit, formula: "" }),
+            reference: firstReportedFact.factId,
+          },
+        ],
+        caveat: "Reported data availability does not establish financial growth momentum.",
+      });
+    }
   }
 
-  if (arGrowth && revGrowth && arGrowth.value !== null && revGrowth.value !== null && arGrowth.value > revGrowth.value) {
+  if (
+    arGrowth &&
+    revGrowth &&
+    arGrowth.value !== null &&
+    revGrowth.value !== null &&
+    arGrowth.value > revGrowth.value
+  ) {
     bearArguments.push({
       argument: `Accounts receivable growth (${formatGrowthVal(arGrowth)}) outpaced revenue growth (${formatGrowthVal(revGrowth)}).`,
       evidence: [
@@ -71,7 +97,13 @@ export function generateLiveDebate(
     });
   }
 
-  if (niGrowth && ocfGrowth && niGrowth.value !== null && ocfGrowth.value !== null && ocfGrowth.value < niGrowth.value) {
+  if (
+    niGrowth &&
+    ocfGrowth &&
+    niGrowth.value !== null &&
+    ocfGrowth.value !== null &&
+    ocfGrowth.value < niGrowth.value
+  ) {
     bearArguments.push({
       argument: `Operating cash flow growth (${formatGrowthVal(ocfGrowth)}) trailed net income growth (${formatGrowthVal(niGrowth)}).`,
       evidence: [
@@ -82,11 +114,17 @@ export function generateLiveDebate(
     });
   }
 
-  if (bearArguments.length === 0) {
+  if (bearArguments.length === 0 && firstReportedFact) {
     bearArguments.push({
-      argument: `Financial performance remains subject to macroeconomic headwinds and industry competition.`,
-      evidence: [{ metric: "Scope limit", value: "Standard EDGAR disclosure", reference: "FACT" }],
-      caveat: "No automated anomaly rules triggered on the available annual facts.",
+      argument: `No automated annual risk threshold triggered on the available filings; absence of flags does not rule out undisclosed risk.`,
+      evidence: [
+        {
+          metric: labelForMetric(firstReportedFact.metric),
+          value: displayCalculationValue({ value: firstReportedFact.value, unit: firstReportedFact.unit, formula: "" }),
+          reference: firstReportedFact.factId,
+        },
+      ],
+      caveat: "Annual summary totals cannot detect intra-year seasonality, off-balance-sheet items, or footnote risks.",
     });
   }
 
@@ -111,7 +149,7 @@ export function generateLiveDebate(
     judgeVerdict: {
       evidenceQuality: scores.evidenceQuality,
       mostImportantUnresolvedQuestion: unresolvedQuestion,
-      explanation: `Automated investigation over ${displayName}'s live SEC EDGAR filings verified core financial growth and anomaly rules. Oral conference call quotes are excluded to preserve 100% SEC primary-source auditability.`,
+      explanation: `Deterministic comparison over ${displayName}'s saved annual filings checked core financial growth and rule-based signals without invoking an AI model.`,
       bullScore: scores.bullScore,
       bearScore: scores.bearScore,
       bullFactors: scores.bullFactors,

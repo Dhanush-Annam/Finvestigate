@@ -77,7 +77,9 @@ export interface Investigation {
   calculations: Calculation[];
   anomalies: ReturnType<typeof detectAnomalies>;
   debate?: Debate;
+  signalCoverage?: { evaluated: number; unavailable: string[] };
   screening?: ScreeningCoverage[];
+  sectorClassification?: import("../domain/sic-eligibility.js").SectorClassification;
   version?: import("../../shared/types/index.js").ReportVersion;
   isLiveMode?: boolean;
   runId?: string;

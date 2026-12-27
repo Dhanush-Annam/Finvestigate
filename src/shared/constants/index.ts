@@ -1,4 +1,4 @@
-export const CACHE_TTL_DAYS = 90;
+export const CACHE_TTL_DAYS = 1;
 
 export const PASS_RESULT_CODES = new Set<string>([
   "pass",
