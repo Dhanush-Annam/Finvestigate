@@ -66,6 +66,23 @@ function modelLabel(stage: DebateStageStatus): string | null {
   return `${provider}${stage.stats.actualModel || stage.stats.requestedModel}`;
 }
 
+const FALLBACK_REASON_LABEL: Record<string, string> = {
+  quota_429: "rate limit (HTTP 429)",
+  upstream_5xx: "upstream server error (5xx)",
+  network: "network error",
+  timeout: "timeout",
+};
+
+function fallbackLabel(stage: DebateStageStatus): string | null {
+  if (!stage.stats?.fallbackUsed) return null;
+  const primaryParts = [stage.stats.primaryProvider, stage.stats.primaryRequestedModel].filter(Boolean);
+  const primaryText = primaryParts.length ? primaryParts.join(" / ") : "primary model";
+  const reason = stage.stats.fallbackReason
+    ? FALLBACK_REASON_LABEL[stage.stats.fallbackReason] ?? stage.stats.fallbackReason
+    : "transient error";
+  return `Fallback after ${primaryText} (${reason})`;
+}
+
 function splitEvidenceChips(chips: VerifiedEvidenceChip[]): {
   primary: VerifiedEvidenceChip[];
   inputs: VerifiedEvidenceChip[];
@@ -110,6 +127,7 @@ export function DebatePanel({ data, onInspectRef, onOpenEvidence }: DebatePanelP
       : null;
 
   useEffect(() => {
+    setRunning(false);
     setDebate(null);
     setError(null);
     setRunError(null);
@@ -593,6 +611,9 @@ export function DebatePanel({ data, onInspectRef, onOpenEvidence }: DebatePanelP
                 Mock preview only — generated with injected test doubles, not live AI.
               </p>
             )}
+            {running && (
+              <p role="status" className="debate-notice-sub">Optional AI analysis can take up to 90 seconds. You can keep reading the filing-backed comparison.</p>
+            )}
             {aiStatus?.budgetNote && (
               <p className="debate-notice-sub">{aiStatus.budgetNote}</p>
             )}
@@ -633,9 +654,13 @@ export function DebatePanel({ data, onInspectRef, onOpenEvidence }: DebatePanelP
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => runAbortRef.current?.abort()}
+                onClick={() => {
+                  runAbortRef.current?.abort();
+                  setRunning(false);
+                  setRunError("Stopped waiting. The server may still finish this run.");
+                }}
               >
-                Cancel
+                Stop waiting
               </button>
             )}
           </div>
@@ -655,20 +680,21 @@ export function DebatePanel({ data, onInspectRef, onOpenEvidence }: DebatePanelP
       )}
 
       {/* Technical stage & model telemetry tucked cleanly behind progressive disclosure */}
-      <details className="debate-details-disclosure" open={running || hasStageIssue || undefined}>
+      <details className="debate-details-disclosure" open={hasStageIssue || undefined}>
         <summary>Pipeline details, models &amp; snapshot metadata</summary>
         <ol className="debate-stages" aria-label="Three-stage pipeline status">
           {(["bull", "bear", "judge"] as DebateStageName[]).map((stageName) => {
             const st = debate.stages[stageName];
-            const displayState = running ? "running" : st.state;
+            const displayState = running ? "pending" : st.state;
             const model = modelLabel(st);
+            const fallbackNote = fallbackLabel(st);
             return (
               <li key={stageName} className="debate-stage-card" data-state={displayState}>
                 <div className="debate-stage-top">
                   <strong>{STAGE_LABEL[stageName]}</strong>
                   <span className="debate-stage-state" data-state={displayState}>
                     {running ? (
-                      "Running…"
+                      "Awaiting result"
                     ) : st.state === "verified" ? (
                       <>
                         <CheckIcon size={12} /> {STAGE_STATE_TEXT[st.state]}
@@ -684,16 +710,13 @@ export function DebatePanel({ data, onInspectRef, onOpenEvidence }: DebatePanelP
                 </div>
                 <p className="debate-stage-meta">
                   {running
-                    ? stageName === "bull"
-                      ? "Selecting supported favorable claims…"
-                      : stageName === "bear"
-                        ? "Testing Bull against risk evidence…"
-                        : "Weighing verified arguments…"
+                    ? "Stage details will appear when the run finishes."
                     : st.reason
                       ? st.reason
                       : `${st.claimCount} verified ${stageName === "judge" ? "citation" : "claim"}${st.claimCount === 1 ? "" : "s"}`}
                 </p>
                 {model && !running && <span className="debate-stage-model">{model}</span>}
+                {fallbackNote && !running && <span className="debate-stage-fallback">{fallbackNote}</span>}
               </li>
             );
           })}

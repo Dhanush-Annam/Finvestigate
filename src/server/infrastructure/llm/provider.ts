@@ -175,8 +175,20 @@ export function publicSingleRoute(role:"bull"|"bear"|"judge"):PinnedPublicRoute|
   if(!provLimits || provLimits.rpm<=0 || provLimits.rpd<=0 || provLimits.tpm<=0) return null;
   return {provider:first.provider,model:first.model,limits,providerLimits:provLimits};
 }
+// This opt-in authorizes only the pinned public plan. Bear reuses Bull's free route.
+export function exactBearFailover(bull: string, bear: string, backup: string, judge: string) {
+  return bull === "gemini/gemini-3.1-flash-lite" && backup === bull &&
+    bear === "openrouter/prime-intellect/intellect-4:free" && judge === "groq/openai/gpt-oss-20b";
+}
+
+export function matchesReportedModel(provider: string, model: string, actual?: string) {
+  return actual === model ||
+    (provider === "openrouter" && model.endsWith(":free") && actual === model.slice(0, -5)) ||
+    (provider === "gemini" && actual === `models/${model}`);
+}
+
 export function publicDebatePlan():
-  | {ok:true;bull:PinnedPublicRoute;bear:PinnedPublicRoute;judge:PinnedPublicRoute}
+  | {ok:true;bull:PinnedPublicRoute;bear:PinnedPublicRoute;bearFallback?:PinnedPublicRoute;judge:PinnedPublicRoute}
   | {ok:false;reason:string} {
   if(!freeOnly()) return {ok:false,reason:"Free-only routing is required."};
   const bull=publicSingleRoute("bull");
@@ -193,6 +205,15 @@ export function publicDebatePlan():
   const judgeId=identity(judge.model);
   if(!bullId || !bearId || !judgeId || judgeId===bullId || judgeId===bearId){
     return {ok:false,reason:"Public debate requires a distinct Judge model separate from Bull and Bear."};
+  }
+  const pin = (role: string) => [env(`LLM_${role}_PROVIDER`), env(`LLM_${role}_MODEL`)].join("/");
+  const backup = pin("BEAR_FALLBACK");
+  if (backup !== "/") {
+    if (env("LLM_FREE_ONLY") !== "true" || !exactBearFailover(pin("BULL"), pin("BEAR"), backup, pin("JUDGE")) ||
+        env("LLM_BEAR_FALLBACK_PROVIDER") !== bull.provider || env("LLM_BEAR_FALLBACK_MODEL") !== bull.model) {
+      return {ok:false,reason:"Bear failover requires explicit free-only Gemini, OpenRouter and Groq pins with Gemini Bull as backup."};
+    }
+    return {ok:true,bull,bear,bearFallback:bull,judge};
   }
   return {ok:true,bull,bear,judge};
 }
@@ -439,12 +460,15 @@ async function attempt<T>(
     stats.status = response.status;
     if (response.status===429) reservation?.throttle(response.headers.get("retry-after"));
     if (!response.ok) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       return {data:null,stats,error:response.status === 429 ? "quota" :
         [401,403].includes(response.status) ? "auth" : "http"};
     }
     const body = await response.json();
     const choice = body?.choices?.[0];
+    if (dispatchOptions?.pinnedRoute && !matchesReportedModel(provider, model, body?.model)) {
+      return {data:null,stats,error:"disabled"};
+    }
     if (typeof body?.model === "string") stats.actualModel = body.model.slice(0,150);
     stats.promptTokens = count(body?.usage?.prompt_tokens);
     stats.candidatesTokens = count(body?.usage?.completion_tokens);

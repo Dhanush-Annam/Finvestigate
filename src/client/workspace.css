@@ -1928,6 +1928,14 @@ body:has(dialog[open]) {
   overflow-wrap: anywhere;
 }
 
+.debate-stage-fallback {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .debate-missing {
   background: var(--bg-card);
   border: 1px solid var(--border-hairline);

@@ -108,6 +108,14 @@ export const DebateNetworkCauseSchema = z.enum([
 ]);
 export type DebateNetworkCause = z.infer<typeof DebateNetworkCauseSchema>;
 
+export const DebateFallbackReasonSchema = z.enum([
+  "quota_429",
+  "upstream_5xx",
+  "network",
+  "timeout",
+]);
+export type DebateFallbackReason = z.infer<typeof DebateFallbackReasonSchema>;
+
 export const DebateCallStatsSchema = z.object({
   latencyMs: z.number(),
   role: z.string().optional(),
@@ -121,6 +129,13 @@ export const DebateCallStatsSchema = z.object({
   actualModel: z.string().optional(),
   status: z.number().optional(),
   causeCode: DebateNetworkCauseSchema.optional(),
+  fallbackUsed: z.boolean().optional(),
+  fallbackReason: DebateFallbackReasonSchema.optional(),
+  primaryProvider: z.string().optional(),
+  primaryRequestedModel: z.string().optional(),
+  primaryStatus: z.number().optional(),
+  primaryError: z.string().optional(),
+  primaryCauseCode: DebateNetworkCauseSchema.optional(),
 });
 export type DebateCallStats = z.infer<typeof DebateCallStatsSchema>;
 

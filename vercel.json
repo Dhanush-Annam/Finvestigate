@@ -22,7 +22,7 @@
   "functions": {
     "api/**": {
       "includeFiles": "data/raw/*-companyfacts.json",
-      "maxDuration": 60,
+      "maxDuration": 120,
       "memory": 1024
     }
   },
