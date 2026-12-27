@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-27T12:11:38.891Z",
+  "node": "v26.10.0",
+  "platform": "win32",
+  "arch": "x64",
+  "tickers": [
+    "NVDA",
+    "AAPL",
+    "INTC",
+    "INFY",
+    "TCS"
+  ],
+  "rounds": 5,
+  "repeats": 5,
+  "results": [
+    {
+      "driver": "sqlite",
+      "fresh": {
+        "samples": 25,
+        "medianMs": 5.3,
+        "p95Ms": 25.511
+      },
+      "cached": {
+        "samples": 125,
+        "medianMs": 0.492,
+        "p95Ms": 0.78
+      },
+      "savedVersion": {
+        "samples": 125,
+        "medianMs": 0.257,
+        "p95Ms": 0.422
+      },
+      "validations": {
+        "accepted": 320,
+        "rejected": 2240
+      }
+    },
+    {
+      "driver": "libsql",
+      "fresh": {
+        "samples": 25,
+        "medianMs": 11.18,
+        "p95Ms": 26.512
+      },
+      "cached": {
+        "samples": 125,
+        "medianMs": 0.728,
+        "p95Ms": 1.146
+      },
+      "savedVersion": {
+        "samples": 125,
+        "medianMs": 0.532,
+        "p95Ms": 0.74
+      },
+      "validations": {
+        "accepted": 320,
+        "rejected": 2240
+      }
+    }
+  ]
+}

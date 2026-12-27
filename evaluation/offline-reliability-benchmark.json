@@ -1,0 +1,103 @@
+{
+  "scope": "Offline controlled-fixture benchmark only — NOT production throughput or live upstream/LLM performance.",
+  "environment": {
+    "node": "v26.10.0",
+    "platform": "win32",
+    "arch": "x64",
+    "timestamp": "2026-12-27T13:08:10.564Z"
+  },
+  "scenarios": {
+    "coldCoalescing": {
+      "concurrentCallers": 20,
+      "simulatedUpstreamDelayMs": 40,
+      "upstreamCompanyFactsHits": 1,
+      "savedRuns": 1,
+      "distinctRunIdsReturned": 1,
+      "failures": 0,
+      "wallMs": 314.07,
+      "latency": {
+        "count": 20,
+        "minMs": 313.59,
+        "p50Ms": 313.6,
+        "p95Ms": 313.64,
+        "maxMs": 314,
+        "meanMs": 313.62
+      }
+    },
+    "cachedRepeatReads": {
+      "totalReads": 200,
+      "waves": 10,
+      "concurrencyPerWave": 20,
+      "extraUpstreamHits": 0,
+      "failures": 0,
+      "wallMs": 26.12,
+      "latency": {
+        "count": 200,
+        "minMs": 1.56,
+        "p50Ms": 1.78,
+        "p95Ms": 4.52,
+        "maxMs": 4.54,
+        "meanMs": 2.56
+      }
+    },
+    "failureRecovery": {
+      "concurrentFailCallers": 10,
+      "failedCount": 10,
+      "upstreamHitsDuringFailure": 3,
+      "savedRunsDuringFailure": 0,
+      "failLatency": {
+        "count": 10,
+        "minMs": 3218.24,
+        "p50Ms": 3218.35,
+        "p95Ms": 3218.38,
+        "maxMs": 3218.38,
+        "meanMs": 3218.34
+      },
+      "recoverySucceeded": true,
+      "recoveryLatencyMs": 239.8,
+      "savedRunsAfterRecovery": 1
+    },
+    "concurrentAdmission": [
+      {
+        "backend": "SQLite (better-sqlite3 file)",
+        "handles": 4,
+        "concurrentCallers": 20,
+        "globalConcurrencyCap": 2,
+        "globalDailyCap": 4,
+        "wallMs": 2.51,
+        "outcomes": {
+          "admitted": 2,
+          "busy": 18
+        },
+        "latency": {
+          "count": 20,
+          "minMs": 0.2,
+          "p50Ms": 0.62,
+          "p95Ms": 1.57,
+          "maxMs": 2.4,
+          "meanMs": 0.74
+        }
+      },
+      {
+        "backend": "local libSQL (file:)",
+        "handles": 4,
+        "concurrentCallers": 20,
+        "globalConcurrencyCap": 2,
+        "globalDailyCap": 4,
+        "wallMs": 15.09,
+        "outcomes": {
+          "admitted": 2,
+          "busy": 18
+        },
+        "latency": {
+          "count": 20,
+          "minMs": 4.79,
+          "p50Ms": 11.12,
+          "p95Ms": 14.49,
+          "maxMs": 14.67,
+          "meanMs": 11.48
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,885 @@
+[
+  {
+    "company": "INFY",
+    "period": "2026-03-31",
+    "flags": [
+      "cash_flow_quality_divergence"
+    ],
+    "coverage": {
+      "evaluated": 6,
+      "unavailable": []
+    },
+    "lines": [
+      {
+        "title": "Sales and profitability",
+        "references": [
+          "INFY-REVENUE-FY2025",
+          "INFY-REVENUE-FY2026",
+          "INFY-NETINCOME-FY2025",
+          "INFY-NETINCOME-FY2026"
+        ],
+        "summary": "Revenue increased, net income increased, net margin increased. Earnings per unit of sales increased. Current earnings are positive.",
+        "text": "Revenue rose by ₹15,660 Cr (9.61%). Net income rose by ₹2,724 Cr (10.18%). Net margin moved from 16.41% to 16.50%. At the prior margin, the revenue change alone would have shifted profit by ₹2,570.127 Cr. The margin change contributed ₹153.873 Cr."
+      },
+      {
+        "title": "Cash backing for earnings",
+        "references": [
+          "INFY-NETINCOME-FY2025",
+          "INFY-NETINCOME-FY2026",
+          "INFY-OPERATINGCASHFLOW-FY2025",
+          "INFY-OPERATINGCASHFLOW-FY2026"
+        ],
+        "summary": "Operating cash flow decreased and net income increased. Current operating cash flow is ABOVE current net income. Cash conversion decreased.",
+        "text": "Net income rose by ₹2,724 Cr (10.18%) while operating cash flow fell by ₹1,708 Cr (4.79%). Operating cash exceeded net income this year. Cash flow less profit moved from ₹8,944 Cr to ₹4,512 Cr. Operating cash per unit of earnings went from 1.334× to 1.153×."
+      },
+      {
+        "title": "Cash after investment",
+        "references": [
+          "INFY-OPERATINGCASHFLOW-FY2025",
+          "INFY-OPERATINGCASHFLOW-FY2026",
+          "INFY-CAPEX-FY2025",
+          "INFY-CAPEX-FY2026"
+        ],
+        "summary": "Operating cash decreased, spending increased. Cash remaining after asset spending decreased.",
+        "text": "Operating cash flow fell by ₹1,708 Cr and asset spending including intangibles net of sale proceeds rose by ₹490 Cr. Subtracting that spending from operating cash flow leaves ₹31,259 Cr versus ₹33,457 Cr previously."
+      },
+      {
+        "title": "Collection pressure",
+        "references": [
+          "INFY-REVENUE-FY2025",
+          "INFY-REVENUE-FY2026",
+          "INFY-RECEIVABLES-FY2025",
+          "INFY-RECEIVABLES-FY2026"
+        ],
+        "summary": "Receivables increased. Receivables as a share of annual revenue increased.",
+        "text": "Receivables rose by ₹4,076 Cr (13.08%) against revenue that rose by ₹15,660 Cr (9.61%). Year-end receivables went from 19.12% to 19.72% of annual revenue."
+      },
+      {
+        "title": "Balance sheet",
+        "references": [
+          "INFY-ASSETS-FY2025",
+          "INFY-ASSETS-FY2026",
+          "INFY-CURRENTLIABILITIES-FY2025",
+          "INFY-CURRENTLIABILITIES-FY2026",
+          "INFY-NONCURRENTLIABILITIES-FY2025",
+          "INFY-NONCURRENTLIABILITIES-FY2026"
+        ],
+        "summary": "Liabilities as a share of assets increased.",
+        "text": "Assets rose by ₹7,064 Cr (4.74%). Total liabilities (current plus non-current) rose by ₹9,970 Cr (18.92%). Liabilities as a share of assets went from 35.39% to 40.18%."
+      },
+      {
+        "title": "Earnings–Cash Divergence",
+        "flag": "HIGH",
+        "summary": "Operating cash flow growth trailed net income growth by more than 10 percentage points in FY2026.",
+        "references": [
+          "INFY-NETINCOME-FY2026",
+          "INFY-NETINCOME-FY2025",
+          "INFY-OPERATINGCASHFLOW-FY2026",
+          "INFY-OPERATINGCASHFLOW-FY2025"
+        ],
+        "text": "Operating cash flow growth trailed net income growth by more than 10 percentage points in FY2026. · Net income growth 10.183% · Operating cash-flow growth -4.785% · Difference 14.97 percentage points",
+        "followUp": "Inspect the Cash Flow Statement for working-capital adjustments and changes in noncash expenses."
+      }
+    ],
+    "stats": {
+      "provider": "groq",
+      "role": "analysis",
+      "requestedModel": "openai/gpt-oss-120b",
+      "latencyMs": 849,
+      "status": 200,
+      "actualModel": "openai/gpt-oss-120b",
+      "promptTokens": 698,
+      "candidatesTokens": 168,
+      "totalTokens": 866,
+      "attempts": 1,
+      "totalLatencyMs": 851
+    },
+    "pass": true,
+    "analysis": {
+      "assessment": {
+        "text": "Revenue increased, net income increased, net margin increased. Earnings per unit of sales increased. Current earnings are positive.",
+        "sources": [
+          1
+        ]
+      },
+      "counterpoint": {
+        "text": "Operating cash flow decreased and net income increased. Current operating cash flow is ABOVE current net income. Cash conversion decreased.",
+        "sources": [
+          2
+        ]
+      },
+      "concern": {
+        "text": "Operating cash flow growth lagged earnings growth while cash conversion declined, so cash conversion warrants scrutiny.",
+        "sources": [
+          6,
+          2
+        ]
+      },
+      "question": {
+        "text": "What is the timing of cash collections relative to earnings recognition for cash conversion?",
+        "sources": [
+          6,
+          4
+        ]
+      }
+    },
+    "reviewStats": {
+      "provider": "gemini",
+      "role": "review",
+      "requestedModel": "gemini-3.5-flash-lite",
+      "latencyMs": 1106,
+      "status": 200,
+      "actualModel": "gemini-3.5-flash-lite",
+      "promptTokens": 267,
+      "candidatesTokens": 9,
+      "totalTokens": 276,
+      "attempts": 1,
+      "totalLatencyMs": 1107
+    }
+  },
+  {
+    "company": "TCS",
+    "period": "2026-03-31",
+    "flags": [
+      "receivables_outpacing_revenue"
+    ],
+    "coverage": {
+      "evaluated": 6,
+      "unavailable": []
+    },
+    "lines": [
+      {
+        "title": "Sales and profitability",
+        "references": [
+          "TCS-REVENUE-FY2025",
+          "TCS-REVENUE-FY2026",
+          "TCS-NETINCOME-FY2025",
+          "TCS-NETINCOME-FY2026"
+        ],
+        "summary": "Revenue increased, net income increased, net margin decreased. Earnings per unit of sales decreased. Current earnings are positive.",
+        "text": "Revenue rose by ₹11,697 Cr (4.58%). Net income rose by ₹657 Cr (1.35%). Net margin moved from 19.11% to 18.52%. At the prior margin, the revenue change alone would have shifted profit by ₹2,235.507 Cr. The margin change contributed −₹1,578.507 Cr."
+      },
+      {
+        "title": "Cash backing for earnings",
+        "references": [
+          "TCS-NETINCOME-FY2025",
+          "TCS-NETINCOME-FY2026",
+          "TCS-OPERATINGCASHFLOW-FY2025",
+          "TCS-OPERATINGCASHFLOW-FY2026"
+        ],
+        "summary": "Operating cash flow increased and net income increased. Current operating cash flow is ABOVE current net income. Cash conversion increased.",
+        "text": "Net income rose by ₹657 Cr (1.35%) while operating cash flow rose by ₹3,186 Cr (6.51%). Operating cash exceeded net income this year. Cash flow less profit moved from ₹111 Cr to ₹2,640 Cr. Operating cash per unit of earnings went from 1.002× to 1.053×."
+      },
+      {
+        "title": "Cash after investment",
+        "references": [
+          "TCS-OPERATINGCASHFLOW-FY2025",
+          "TCS-OPERATINGCASHFLOW-FY2026",
+          "TCS-CAPEX-FY2025",
+          "TCS-CAPEX-FY2026"
+        ],
+        "summary": "Operating cash increased, spending increased. Cash remaining after asset spending increased.",
+        "text": "Operating cash flow rose by ₹3,186 Cr and reported asset spending rose by ₹753 Cr. Subtracting that spending from operating cash flow leaves ₹48,424 Cr versus ₹45,991 Cr previously."
+      },
+      {
+        "title": "Collection pressure",
+        "references": [
+          "TCS-REVENUE-FY2025",
+          "TCS-REVENUE-FY2026",
+          "TCS-BILLEDRECEIVABLES-FY2025",
+          "TCS-BILLEDRECEIVABLES-FY2026",
+          "TCS-UNBILLEDRECEIVABLES-FY2025",
+          "TCS-UNBILLEDRECEIVABLES-FY2026"
+        ],
+        "summary": "Billed and unbilled current trade receivables increased. Receivables as a share of annual revenue increased.",
+        "text": "Current billed plus unbilled trade receivables rose by ₹8,668 Cr (14.68%) against revenue that rose by ₹11,697 Cr (4.58%). Year-end receivables went from 23.13% to 25.36% of annual revenue."
+      },
+      {
+        "title": "Balance sheet",
+        "references": [
+          "TCS-ASSETS-FY2025",
+          "TCS-ASSETS-FY2026",
+          "TCS-CURRENTLIABILITIES-FY2025",
+          "TCS-CURRENTLIABILITIES-FY2026",
+          "TCS-NONCURRENTLIABILITIES-FY2025",
+          "TCS-NONCURRENTLIABILITIES-FY2026"
+        ],
+        "summary": "Liabilities as a share of assets increased.",
+        "text": "Assets rose by ₹22,743 Cr (14.25%). Total liabilities (current plus non-current) rose by ₹10,036 Cr (15.72%). Liabilities as a share of assets went from 40.00% to 40.52%."
+      },
+      {
+        "title": "Receivables–Revenue Divergence",
+        "flag": "MEDIUM",
+        "summary": "Combined billed and unbilled current trade receivables grew faster than revenue in FY2026.",
+        "references": [
+          "TCS-BILLEDRECEIVABLES-FY2026",
+          "TCS-UNBILLEDRECEIVABLES-FY2026",
+          "TCS-BILLEDRECEIVABLES-FY2025",
+          "TCS-UNBILLEDRECEIVABLES-FY2025",
+          "TCS-REVENUE-FY2026",
+          "TCS-REVENUE-FY2025"
+        ],
+        "text": "Combined billed and unbilled current trade receivables grew faster than revenue in FY2026. · Receivables growth 14.68% · Revenue growth 4.581% · Difference 10.10 percentage points",
+        "followUp": "Check invoice timing for unbilled balances separately from the age of billed receivables."
+      }
+    ],
+    "stats": {
+      "provider": "groq",
+      "role": "analysis",
+      "requestedModel": "openai/gpt-oss-120b",
+      "latencyMs": 881,
+      "status": 200,
+      "actualModel": "openai/gpt-oss-120b",
+      "promptTokens": 707,
+      "candidatesTokens": 239,
+      "totalTokens": 946,
+      "attempts": 1,
+      "totalLatencyMs": 882
+    },
+    "pass": true,
+    "analysis": {
+      "assessment": {
+        "text": "Revenue increased, net income increased, net margin decreased. Earnings per unit of sales decreased. Current earnings are positive.",
+        "sources": [
+          1
+        ]
+      },
+      "counterpoint": {
+        "text": "Operating cash flow increased and net income increased. Current operating cash flow is ABOVE current net income. Cash conversion increased.",
+        "sources": [
+          2
+        ]
+      },
+      "concern": {
+        "text": "Receivables grew faster than revenue while revenue increased, so the pace of collections for current trade receivables warrants scrutiny, as the share of revenue is above.",
+        "sources": [
+          6,
+          4
+        ]
+      },
+      "question": {
+        "text": "What is the timing and reconciliation of collections for current trade receivables?",
+        "sources": [
+          6
+        ]
+      }
+    },
+    "reviewStats": {
+      "provider": "gemini",
+      "role": "review",
+      "requestedModel": "gemini-3.5-flash-lite",
+      "latencyMs": 1834,
+      "status": 200,
+      "actualModel": "gemini-3.5-flash-lite",
+      "promptTokens": 281,
+      "candidatesTokens": 9,
+      "totalTokens": 290,
+      "attempts": 1,
+      "totalLatencyMs": 1834
+    }
+  },
+  {
+    "company": "AMZN",
+    "period": "2025-12-31",
+    "flags": [
+      "cash_flow_quality_divergence",
+      "capex_absorption_stress"
+    ],
+    "coverage": {
+      "evaluated": 6,
+      "unavailable": []
+    },
+    "lines": [
+      {
+        "title": "Sales and profitability",
+        "references": [
+          "AMZN-REV-FY2024",
+          "AMZN-REV-FY2025",
+          "AMZN-NETINCOME-FY2024",
+          "AMZN-NETINCOME-FY2025"
+        ],
+        "summary": "Revenue increased, net income increased, net margin increased. Earnings per unit of sales increased. Current earnings are positive.",
+        "text": "Revenue rose by $78.965B (12.38%). Net income rose by $18.422B (31.09%). Net margin moved from 9.29% to 10.83%. At the prior margin, the revenue change alone would have shifted profit by $7.334B. The margin change contributed $11.088B."
+      },
+      {
+        "title": "Cash backing for earnings",
+        "references": [
+          "AMZN-NETINCOME-FY2024",
+          "AMZN-NETINCOME-FY2025",
+          "AMZN-OPERATINGCASHFLOW-FY2024",
+          "AMZN-OPERATINGCASHFLOW-FY2025"
+        ],
+        "summary": "Operating cash flow increased and net income increased. Current operating cash flow is ABOVE current net income. Cash conversion decreased.",
+        "text": "Net income rose by $18.422B (31.09%) while operating cash flow rose by $23.637B (20.40%). Operating cash exceeded net income this year. Cash flow less profit moved from $56.629B to $61.844B. Operating cash per unit of earnings went from 1.956× to 1.796×."
+      },
+      {
+        "title": "Cash after investment",
+        "references": [
+          "AMZN-OPERATINGCASHFLOW-FY2024",
+          "AMZN-OPERATINGCASHFLOW-FY2025",
+          "AMZN-CAPEX-FY2024",
+          "AMZN-CAPEX-FY2025"
+        ],
+        "summary": "Operating cash increased, spending increased. Cash remaining after asset spending decreased.",
+        "text": "Operating cash flow rose by $23.637B and reported asset spending rose by $48.820B. Subtracting that spending from operating cash flow leaves $7.695B versus $32.878B previously."
+      },
+      {
+        "title": "Collection pressure",
+        "references": [
+          "AMZN-REV-FY2024",
+          "AMZN-REV-FY2025",
+          "AMZN-RECEIVABLES-FY2024",
+          "AMZN-RECEIVABLES-FY2025"
+        ],
+        "summary": "Receivables increased. Receivables as a share of annual revenue increased.",
+        "text": "Net customer receivables (rounded in the filing) rose by $6.100B (17.78%) against revenue that rose by $78.965B (12.38%). Year-end receivables went from 5.38% to 5.64% of annual revenue."
+      },
+      {
+        "title": "Earnings–Cash Divergence",
+        "flag": "HIGH",
+        "summary": "Operating cash flow growth trailed net income growth by more than 10 percentage points in FY2025.",
+        "references": [
+          "AMZN-NETINCOME-FY2025",
+          "AMZN-NETINCOME-FY2024",
+          "AMZN-OPERATINGCASHFLOW-FY2025",
+          "AMZN-OPERATINGCASHFLOW-FY2024"
+        ],
+        "text": "Operating cash flow growth trailed net income growth by more than 10 percentage points in FY2025. · Net income growth 31.093% · Operating cash-flow growth 20.398% · Difference 10.69 percentage points",
+        "followUp": "Inspect the Cash Flow Statement for working-capital adjustments and changes in noncash expenses."
+      },
+      {
+        "title": "CapEx Cash Absorption",
+        "flag": "MEDIUM",
+        "summary": "Capital expenditures consumed 94.5% of operating cash flow in FY2025.",
+        "references": [
+          "AMZN-CAPEX-FY2025",
+          "AMZN-OPERATINGCASHFLOW-FY2025"
+        ],
+        "text": "Capital expenditures consumed 94.5% of operating cash flow in FY2025. · CapEx / OCF ratio 0.945×",
+        "followUp": "Verify whether CapEx is growth-oriented capacity expansion or required maintenance expenditures."
+      }
+    ],
+    "stats": {
+      "provider": "groq",
+      "role": "analysis",
+      "requestedModel": "openai/gpt-oss-20b",
+      "latencyMs": 362,
+      "status": 200,
+      "actualModel": "openai/gpt-oss-20b",
+      "promptTokens": 714,
+      "candidatesTokens": 170,
+      "totalTokens": 884,
+      "attempts": 2,
+      "totalLatencyMs": 362
+    },
+    "pass": true,
+    "analysis": {
+      "assessment": {
+        "text": "Revenue increased, net income increased, net margin increased. Earnings per unit of sales increased. Current earnings are positive.",
+        "sources": [
+          1
+        ]
+      },
+      "counterpoint": {
+        "text": "Operating cash flow increased and net income increased. Current operating cash flow is ABOVE current net income. Cash conversion decreased.",
+        "sources": [
+          2
+        ]
+      },
+      "concern": {
+        "text": "Operating cash flow growth lagged net income growth while revenue rose, so timing of collections warrants scrutiny.",
+        "sources": [
+          5,
+          1,
+          4,
+          2
+        ]
+      }
+    },
+    "reviewStats": {
+      "provider": "gemini",
+      "role": "review",
+      "requestedModel": "gemini-3.5-flash-lite",
+      "latencyMs": 1114,
+      "status": 200,
+      "actualModel": "gemini-3.5-flash-lite",
+      "promptTokens": 291,
+      "candidatesTokens": 9,
+      "totalTokens": 300,
+      "attempts": 1,
+      "totalLatencyMs": 1115
+    }
+  },
+  {
+    "company": "TSLA",
+    "period": "2025-12-31",
+    "flags": [],
+    "coverage": {
+      "evaluated": 6,
+      "unavailable": []
+    },
+    "lines": [
+      {
+        "title": "Sales and profitability",
+        "references": [
+          "TSLA-REV-FY2024",
+          "TSLA-REV-FY2025",
+          "TSLA-NETINCOME-FY2024",
+          "TSLA-NETINCOME-FY2025"
+        ],
+        "summary": "Revenue decreased, net income decreased, net margin decreased. Earnings per unit of sales decreased. Current earnings are positive.",
+        "text": "Revenue fell by $2.863B (2.93%). Net income fell by $3.298B (46.11%). Net margin moved from 7.32% to 4.07%. At the prior margin, the revenue change alone would have shifted profit by −$209.633M. The margin change contributed −$3.088B."
+      },
+      {
+        "title": "Cash backing for earnings",
+        "references": [
+          "TSLA-NETINCOME-FY2024",
+          "TSLA-NETINCOME-FY2025",
+          "TSLA-OPERATINGCASHFLOW-FY2024",
+          "TSLA-OPERATINGCASHFLOW-FY2025"
+        ],
+        "summary": "Operating cash flow decreased and net income decreased. Current operating cash flow is ABOVE current net income. Cash conversion increased.",
+        "text": "Net income fell by $3.298B (46.11%) while operating cash flow fell by $176M (1.18%). Operating cash exceeded net income this year. Cash flow less profit moved from $7.770B to $10.892B. Operating cash per unit of earnings went from 2.086× to 3.825×."
+      },
+      {
+        "title": "Cash after investment",
+        "references": [
+          "TSLA-OPERATINGCASHFLOW-FY2024",
+          "TSLA-OPERATINGCASHFLOW-FY2025",
+          "TSLA-CAPEX-FY2024",
+          "TSLA-CAPEX-FY2025"
+        ],
+        "summary": "Operating cash decreased, spending decreased. Cash remaining after asset spending increased.",
+        "text": "Operating cash flow fell by $176M and reported asset spending fell by $2.815B. Subtracting that spending from operating cash flow leaves $6.220B versus $3.581B previously."
+      },
+      {
+        "title": "Collection pressure",
+        "references": [
+          "TSLA-REV-FY2024",
+          "TSLA-REV-FY2025",
+          "TSLA-RECEIVABLES-FY2024",
+          "TSLA-RECEIVABLES-FY2025"
+        ],
+        "summary": "Receivables increased. Receivables as a share of annual revenue increased.",
+        "text": "Receivables rose by $158M (3.58%) against revenue that fell by $2.863B (2.93%). Year-end receivables went from 4.52% to 4.83% of annual revenue."
+      },
+      {
+        "title": "Balance sheet",
+        "references": [
+          "TSLA-ASSETS-FY2024",
+          "TSLA-ASSETS-FY2025",
+          "TSLA-LIABILITIES-FY2024",
+          "TSLA-LIABILITIES-FY2025"
+        ],
+        "summary": "Liabilities as a share of assets increased.",
+        "text": "Assets rose by $15.736B (12.89%). Total liabilities rose by $6.551B (13.54%). Liabilities as a share of assets went from 39.64% to 39.87%."
+      }
+    ],
+    "stats": {
+      "provider": "groq",
+      "role": "analysis",
+      "requestedModel": "openai/gpt-oss-120b",
+      "latencyMs": 602,
+      "status": 200,
+      "actualModel": "openai/gpt-oss-120b",
+      "promptTokens": 660,
+      "candidatesTokens": 225,
+      "totalTokens": 885,
+      "attempts": 1,
+      "totalLatencyMs": 602
+    },
+    "pass": true,
+    "analysis": {
+      "assessment": {
+        "text": "Revenue decreased, net income decreased, net margin decreased. Earnings per unit of sales decreased. Current earnings are positive.",
+        "sources": [
+          1
+        ]
+      },
+      "counterpoint": {
+        "text": "Operating cash flow decreased and net income decreased. Current operating cash flow is ABOVE current net income. Cash conversion increased.",
+        "sources": [
+          2
+        ]
+      },
+      "concern": {
+        "text": "Revenue fell while operating cash flow stays above net income, so cash conversion warrants scrutiny.",
+        "sources": [
+          1,
+          2
+        ]
+      },
+      "question": {
+        "text": "Can you break down the cash conversion timing to clarify the observed improvement?",
+        "sources": [
+          2
+        ]
+      }
+    },
+    "reviewStats": {
+      "provider": "gemini",
+      "role": "review",
+      "requestedModel": "gemini-3.5-flash-lite",
+      "latencyMs": 1805,
+      "status": 200,
+      "actualModel": "gemini-3.5-flash-lite",
+      "promptTokens": 227,
+      "candidatesTokens": 9,
+      "totalTokens": 236,
+      "attempts": 1,
+      "totalLatencyMs": 1806
+    }
+  },
+  {
+    "company": "MSFT",
+    "period": "2026-06-30",
+    "flags": [],
+    "coverage": {
+      "evaluated": 6,
+      "unavailable": []
+    },
+    "lines": [
+      {
+        "title": "Sales and profitability",
+        "references": [
+          "MSFT-REV-FY2025",
+          "MSFT-REV-FY2026",
+          "MSFT-NETINCOME-FY2025",
+          "MSFT-NETINCOME-FY2026"
+        ],
+        "summary": "Revenue increased, net income increased, net margin increased. Earnings per unit of sales increased. Current earnings are positive.",
+        "text": "Revenue rose by $50.115B (17.79%). Net income rose by $31.917B (31.34%). Net margin moved from 36.15% to 40.31%. At the prior margin, the revenue change alone would have shifted profit by $18.115B. The margin change contributed $13.802B."
+      },
+      {
+        "title": "Cash backing for earnings",
+        "references": [
+          "MSFT-NETINCOME-FY2025",
+          "MSFT-NETINCOME-FY2026",
+          "MSFT-OPERATINGCASHFLOW-FY2025",
+          "MSFT-OPERATINGCASHFLOW-FY2026"
+        ],
+        "summary": "Operating cash flow increased and net income increased. Current operating cash flow is ABOVE current net income. Cash conversion increased.",
+        "text": "Net income rose by $31.917B (31.34%) while operating cash flow rose by $46.773B (34.35%). Operating cash exceeded net income this year. Cash flow less profit moved from $34.330B to $49.186B. Operating cash per unit of earnings went from 1.337× to 1.368×."
+      },
+      {
+        "title": "Cash after investment",
+        "references": [
+          "MSFT-OPERATINGCASHFLOW-FY2025",
+          "MSFT-OPERATINGCASHFLOW-FY2026",
+          "MSFT-CAPEX-FY2025",
+          "MSFT-CAPEX-FY2026"
+        ],
+        "summary": "Operating cash increased, spending increased. Cash remaining after asset spending decreased.",
+        "text": "Operating cash flow rose by $46.773B and reported asset spending rose by $51.397B. Subtracting that spending from operating cash flow leaves $66.987B versus $71.611B previously."
+      },
+      {
+        "title": "Collection pressure",
+        "references": [
+          "MSFT-REV-FY2025",
+          "MSFT-REV-FY2026",
+          "MSFT-RECEIVABLES-FY2025",
+          "MSFT-RECEIVABLES-FY2026"
+        ],
+        "summary": "Receivables increased. Receivables as a share of annual revenue decreased.",
+        "text": "Receivables rose by $10.971B (15.69%) against revenue that rose by $50.115B (17.79%). Year-end receivables went from 24.81% to 24.37% of annual revenue."
+      },
+      {
+        "title": "Balance sheet",
+        "references": [
+          "MSFT-ASSETS-FY2025",
+          "MSFT-ASSETS-FY2026",
+          "MSFT-LIABILITIES-FY2025",
+          "MSFT-LIABILITIES-FY2026"
+        ],
+        "summary": "Liabilities as a share of assets decreased.",
+        "text": "Assets rose by $139.373B (22.52%). Total liabilities rose by $40.465B (14.69%). Liabilities as a share of assets went from 44.51% to 41.67%."
+      }
+    ],
+    "stats": {
+      "provider": "groq",
+      "role": "analysis",
+      "requestedModel": "openai/gpt-oss-20b",
+      "latencyMs": 709,
+      "status": 200,
+      "actualModel": "openai/gpt-oss-20b",
+      "promptTokens": 660,
+      "candidatesTokens": 297,
+      "totalTokens": 957,
+      "attempts": 2,
+      "totalLatencyMs": 709
+    },
+    "pass": true,
+    "analysis": {
+      "assessment": {
+        "text": "Revenue increased, net income increased, net margin increased. Earnings per unit of sales increased. Current earnings are positive.",
+        "sources": [
+          1
+        ]
+      },
+      "counterpoint": {
+        "text": "Operating cash flow increased and net income increased. Current operating cash flow is ABOVE current net income. Cash conversion increased.",
+        "sources": [
+          2
+        ]
+      },
+      "concern": {
+        "text": "Cash remaining after asset spending has decreased while operating cash has grown, so cash remaining after spending warrants scrutiny.",
+        "sources": [
+          3
+        ]
+      },
+      "question": {
+        "text": "Could you clarify the timing of the recent asset spending that reduced cash remaining after spending?",
+        "sources": [
+          3
+        ]
+      }
+    },
+    "reviewStats": {
+      "provider": "gemini",
+      "role": "review",
+      "requestedModel": "gemini-3.5-flash-lite",
+      "latencyMs": 4529,
+      "status": 200,
+      "actualModel": "gemini-3.5-flash-lite",
+      "promptTokens": 235,
+      "candidatesTokens": 9,
+      "totalTokens": 244,
+      "attempts": 1,
+      "totalLatencyMs": 4530
+    }
+  },
+  {
+    "company": "GOOGL",
+    "period": "2025-12-31",
+    "flags": [],
+    "coverage": {
+      "evaluated": 6,
+      "unavailable": []
+    },
+    "lines": [
+      {
+        "title": "Sales and profitability",
+        "references": [
+          "GOOGL-REV-FY2024",
+          "GOOGL-REV-FY2025",
+          "GOOGL-NETINCOME-FY2024",
+          "GOOGL-NETINCOME-FY2025"
+        ],
+        "summary": "Revenue increased, net income increased, net margin increased. Earnings per unit of sales increased. Current earnings are positive.",
+        "text": "Revenue rose by $52.818B (15.09%). Net income rose by $32.052B (32.01%). Net margin moved from 28.60% to 32.81%. At the prior margin, the revenue change alone would have shifted profit by $15.108B. The margin change contributed $16.944B."
+      },
+      {
+        "title": "Cash backing for earnings",
+        "references": [
+          "GOOGL-NETINCOME-FY2024",
+          "GOOGL-NETINCOME-FY2025",
+          "GOOGL-OPERATINGCASHFLOW-FY2024",
+          "GOOGL-OPERATINGCASHFLOW-FY2025"
+        ],
+        "summary": "Operating cash flow increased and net income increased. Current operating cash flow is ABOVE current net income. Cash conversion decreased.",
+        "text": "Net income rose by $32.052B (32.01%) while operating cash flow rose by $39.414B (31.46%). Operating cash exceeded net income this year. Cash flow less profit moved from $25.181B to $32.543B. Operating cash per unit of earnings went from 1.252× to 1.246×."
+      },
+      {
+        "title": "Cash after investment",
+        "references": [
+          "GOOGL-OPERATINGCASHFLOW-FY2024",
+          "GOOGL-OPERATINGCASHFLOW-FY2025",
+          "GOOGL-CAPEX-FY2024",
+          "GOOGL-CAPEX-FY2025"
+        ],
+        "summary": "Operating cash increased, spending increased. Cash remaining after asset spending increased.",
+        "text": "Operating cash flow rose by $39.414B and reported asset spending rose by $38.912B. Subtracting that spending from operating cash flow leaves $73.266B versus $72.764B previously."
+      },
+      {
+        "title": "Collection pressure",
+        "references": [
+          "GOOGL-REV-FY2024",
+          "GOOGL-REV-FY2025",
+          "GOOGL-RECEIVABLES-FY2024",
+          "GOOGL-RECEIVABLES-FY2025"
+        ],
+        "summary": "Receivables increased. Receivables as a share of annual revenue increased.",
+        "text": "Receivables rose by $10.546B (20.15%) against revenue that rose by $52.818B (15.09%). Year-end receivables went from 14.95% to 15.61% of annual revenue."
+      },
+      {
+        "title": "Balance sheet",
+        "references": [
+          "GOOGL-ASSETS-FY2024",
+          "GOOGL-ASSETS-FY2025",
+          "GOOGL-LIABILITIES-FY2024",
+          "GOOGL-LIABILITIES-FY2025"
+        ],
+        "summary": "Liabilities as a share of assets increased.",
+        "text": "Assets rose by $145.025B (32.21%). Total liabilities rose by $54.844B (43.81%). Liabilities as a share of assets went from 27.80% to 30.24%."
+      }
+    ],
+    "stats": {
+      "provider": "groq",
+      "role": "analysis",
+      "requestedModel": "openai/gpt-oss-20b",
+      "latencyMs": 1087,
+      "status": 200,
+      "actualModel": "openai/gpt-oss-20b",
+      "promptTokens": 661,
+      "candidatesTokens": 213,
+      "totalTokens": 874,
+      "attempts": 2,
+      "totalLatencyMs": 1087
+    },
+    "pass": true,
+    "analysis": {
+      "assessment": {
+        "text": "Revenue increased, net income increased, net margin increased. Earnings per unit of sales increased. Current earnings are positive.",
+        "sources": [
+          1
+        ]
+      },
+      "counterpoint": {
+        "text": "Operating cash flow increased and net income increased. Current operating cash flow is ABOVE current net income. Cash conversion decreased.",
+        "sources": [
+          2
+        ]
+      },
+      "concern": {
+        "text": "Cash conversion decreased while operating cash flow increased, so cash conversion ratio warrants scrutiny.",
+        "sources": [
+          2
+        ]
+      }
+    },
+    "reviewStats": {
+      "provider": "gemini",
+      "role": "review",
+      "requestedModel": "gemini-3.5-flash-lite",
+      "latencyMs": 2405,
+      "status": 200,
+      "actualModel": "gemini-3.5-flash-lite",
+      "promptTokens": 234,
+      "candidatesTokens": 9,
+      "totalTokens": 243,
+      "attempts": 1,
+      "totalLatencyMs": 2405
+    }
+  },
+  {
+    "company": "META",
+    "period": "2025-12-31",
+    "flags": [],
+    "coverage": {
+      "evaluated": 6,
+      "unavailable": []
+    },
+    "lines": [
+      {
+        "title": "Sales and profitability",
+        "references": [
+          "META-REV-FY2024",
+          "META-REV-FY2025",
+          "META-NETINCOME-FY2024",
+          "META-NETINCOME-FY2025"
+        ],
+        "summary": "Revenue increased, net income decreased, net margin decreased. Earnings per unit of sales decreased. Current earnings are positive.",
+        "text": "Revenue rose by $36.465B (22.17%). Net income fell by $1.902B (3.05%). Net margin moved from 37.91% to 30.08%. At the prior margin, the revenue change alone would have shifted profit by $13.823B. The margin change contributed −$15.725B."
+      },
+      {
+        "title": "Cash backing for earnings",
+        "references": [
+          "META-NETINCOME-FY2024",
+          "META-NETINCOME-FY2025",
+          "META-OPERATINGCASHFLOW-FY2024",
+          "META-OPERATINGCASHFLOW-FY2025"
+        ],
+        "summary": "Operating cash flow increased and net income decreased. Current operating cash flow is ABOVE current net income. Cash conversion increased.",
+        "text": "Net income fell by $1.902B (3.05%) while operating cash flow rose by $24.472B (26.80%). Operating cash exceeded net income this year. Cash flow less profit moved from $28.968B to $55.342B. Operating cash per unit of earnings went from 1.465× to 1.915×."
+      },
+      {
+        "title": "Cash after investment",
+        "references": [
+          "META-OPERATINGCASHFLOW-FY2024",
+          "META-OPERATINGCASHFLOW-FY2025",
+          "META-CAPEX-FY2024",
+          "META-CAPEX-FY2025"
+        ],
+        "summary": "Operating cash increased, spending increased. Cash remaining after asset spending decreased.",
+        "text": "Operating cash flow rose by $24.472B and reported asset spending rose by $32.435B. Subtracting that spending from operating cash flow leaves $46.109B versus $54.072B previously."
+      },
+      {
+        "title": "Collection pressure",
+        "references": [
+          "META-REV-FY2024",
+          "META-REV-FY2025",
+          "META-RECEIVABLES-FY2024",
+          "META-RECEIVABLES-FY2025"
+        ],
+        "summary": "Receivables increased. Receivables as a share of annual revenue decreased.",
+        "text": "Receivables rose by $2.775B (16.33%) against revenue that rose by $36.465B (22.17%). Year-end receivables went from 10.33% to 9.84% of annual revenue."
+      },
+      {
+        "title": "Balance sheet",
+        "references": [
+          "META-ASSETS-FY2024",
+          "META-ASSETS-FY2025",
+          "META-LIABILITIES-FY2024",
+          "META-LIABILITIES-FY2025"
+        ],
+        "summary": "Liabilities as a share of assets increased.",
+        "text": "Assets rose by $89.967B (32.59%). Total liabilities rose by $55.361B (59.26%). Liabilities as a share of assets went from 33.84% to 40.65%."
+      }
+    ],
+    "stats": {
+      "provider": "openrouter",
+      "role": "analysis",
+      "requestedModel": "nvidia/nemotron-3.5-lightning:free",
+      "latencyMs": 2332,
+      "status": 200,
+      "actualModel": "nvidia/nemotron-3.5-lightning:free",
+      "promptTokens": 593,
+      "candidatesTokens": 49,
+      "totalTokens": 642,
+      "attempts": 3,
+      "totalLatencyMs": 2332
+    },
+    "pass": true,
+    "analysis": {
+      "assessment": {
+        "text": "Revenue increased, net income decreased, net margin decreased. Earnings per unit of sales decreased. Current earnings are positive.",
+        "sources": [
+          1
+        ]
+      },
+      "counterpoint": {
+        "text": "Operating cash flow increased and net income decreased. Current operating cash flow is ABOVE current net income. Cash conversion increased.",
+        "sources": [
+          2
+        ]
+      },
+      "concern": {
+        "text": "Cash remaining after investment declined while cash flow stayed above earnings, so timing of investment spending warrants scrutiny.",
+        "sources": [
+          2,
+          3
+        ]
+      },
+      "question": {
+        "text": "What is the breakdown of investment spending and its impact on cash remaining after asset purchases?",
+        "sources": [
+          3
+        ]
+      }
+    },
+    "reviewStats": {
+      "provider": "gemini",
+      "role": "review",
+      "requestedModel": "gemini-3.5-flash-lite",
+      "latencyMs": 2201,
+      "status": 200,
+      "actualModel": "gemini-3.5-flash-lite",
+      "promptTokens": 233,
+      "candidatesTokens": 9,
+      "totalTokens": 242,
+      "attempts": 1,
+      "totalLatencyMs": 2202
+    }
+  }
+]

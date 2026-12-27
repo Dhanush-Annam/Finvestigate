@@ -1,0 +1,139 @@
+[
+  {
+    "company": "AAPL",
+    "stats": {
+      "provider": "openrouter",
+      "requestedModel": "openrouter/free",
+      "latencyMs": 45019,
+      "status": 200
+    },
+    "pass": false,
+    "code": "timeout",
+    "references": []
+  },
+  {
+    "company": "INFY",
+    "stats": {
+      "provider": "openrouter",
+      "requestedModel": "openrouter/free",
+      "latencyMs": 2285,
+      "status": 200,
+      "actualModel": "liquid/lfm-3-1.7b:free",
+      "promptTokens": 237,
+      "candidatesTokens": 550,
+      "totalTokens": 787
+    },
+    "pass": true,
+    "references": [
+      [
+        "INFY-NETINCOME-FY2026"
+      ],
+      [
+        "INFY-OPERATINGCASHFLOW-FY2026"
+      ],
+      [
+        "INFY-ASSETS-FY2026"
+      ]
+    ]
+  },
+  {
+    "company": "WIPRO",
+    "stats": {
+      "provider": "openrouter",
+      "requestedModel": "openrouter/free",
+      "latencyMs": 4718,
+      "status": 200,
+      "actualModel": "liquid/lfm-3-1.7b:free",
+      "promptTokens": 264,
+      "candidatesTokens": 699,
+      "totalTokens": 963
+    },
+    "pass": true,
+    "references": [
+      [
+        "WIPRO-NETINCOME-FY2026"
+      ],
+      [
+        "WIPRO-OPERATINGCASHFLOW-FY2026"
+      ],
+      [
+        "WIPRO-ASSETS-FY2026"
+      ]
+    ]
+  },
+  {
+    "company": "AAPL",
+    "stats": {
+      "provider": "openrouter",
+      "requestedModel": "liquid/lfm-3-1.7b:free",
+      "latencyMs": 3591,
+      "status": 200,
+      "actualModel": "liquid/lfm-3-1.7b:free",
+      "promptTokens": 255,
+      "candidatesTokens": 692,
+      "totalTokens": 947
+    },
+    "pass": true,
+    "references": [
+      [
+        "AAPL-NETINCOME-FY2025"
+      ],
+      [
+        "AAPL-OPERATINGCASHFLOW-FY2025"
+      ],
+      [
+        "AAPL-ASSETS-FY2025"
+      ]
+    ]
+  },
+  {
+    "company": "INFY",
+    "stats": {
+      "provider": "openrouter",
+      "requestedModel": "liquid/lfm-3-1.7b:free",
+      "latencyMs": 1923,
+      "status": 200,
+      "actualModel": "liquid/lfm-3-1.7b:free",
+      "promptTokens": 237,
+      "candidatesTokens": 469,
+      "totalTokens": 706
+    },
+    "pass": true,
+    "references": [
+      [
+        "INFY-NETINCOME-FY2026"
+      ],
+      [
+        "INFY-OPERATINGCASHFLOW-FY2026"
+      ],
+      [
+        "INFY-ASSETS-FY2026"
+      ]
+    ]
+  },
+  {
+    "company": "WIPRO",
+    "stats": {
+      "provider": "openrouter",
+      "requestedModel": "liquid/lfm-3-1.7b:free",
+      "latencyMs": 5144,
+      "status": 200,
+      "actualModel": "liquid/lfm-3-1.7b:free",
+      "promptTokens": 264,
+      "candidatesTokens": 707,
+      "totalTokens": 971
+    },
+    "pass": true,
+    "references": [
+      [
+        "WIPRO-NETINCOME-FY2026"
+      ],
+      [
+        "WIPRO-OPERATINGCASHFLOW-FY2026"
+      ],
+      [
+        "WIPRO-ASSETS-FY2026"
+      ]
+    ]
+  }
+]
