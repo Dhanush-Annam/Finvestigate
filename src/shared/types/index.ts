@@ -27,6 +27,7 @@ export const FactSchema = z.object({
     startDate: z.string().optional(), policy: z.string(), asOf: z.string(),
   }).optional(),
   sourcePage: z.string().optional(),
+  reportedValue: z.number().nullable().optional(),
   normalizedValue: z.number().nullable().optional(),
   runId: z.string().optional(),
 });
@@ -126,7 +127,7 @@ export const DebateSchema = z.object({
     bullFactors: z.array(ScoreFactorSchema).optional(),
     bearFactors: z.array(ScoreFactorSchema).optional(),
   }),
-  mode: z.enum(["ai_grounded", "deterministic_fallback"]).optional(),
+  mode: z.enum(["ai_verified", "ai_grounded", "deterministic_fallback"]).optional(),
   runId: z.string().optional(),
 });
 
@@ -216,7 +217,7 @@ export interface ReportVersion {
   periodEnd: string | null;
   currency: string;
   standard: string;
-  source: "example" | "sec";
+  source: "example" | "sec" | "nse" | "bse";
 }
 
 export type VersionListItem = ReportVersion & { current: boolean };

@@ -1,0 +1,102 @@
+{
+  "TSLA": {
+    "2025-12-31": {
+      "revenue": 94827000000,
+      "netIncome": 3855000000,
+      "operatingCashFlow": 14747000000,
+      "capex": 8527000000,
+      "receivables": 4576000000,
+      "assets": 137806000000,
+      "liabilities": 54941000000
+    },
+    "2024-12-31": {
+      "revenue": 97690000000,
+      "netIncome": 7153000000,
+      "operatingCashFlow": 14923000000,
+      "capex": 11342000000,
+      "receivables": 4418000000,
+      "assets": 122070000000,
+      "liabilities": 48390000000
+    }
+  },
+  "AMZN": {
+    "2025-12-31": {
+      "revenue": 716924000000,
+      "netIncome": 77670000000,
+      "operatingCashFlow": 139514000000,
+      "capex": 131819000000,
+      "receivables": 40400000000,
+      "assets": 818042000000,
+      "receivablesAndOther": 67729000000
+    },
+    "2024-12-31": {
+      "revenue": 637959000000,
+      "netIncome": 59248000000,
+      "operatingCashFlow": 115877000000,
+      "capex": 82999000000,
+      "receivables": 34300000000,
+      "assets": 624894000000,
+      "receivablesAndOther": 55451000000
+    }
+  },
+  "META": {
+    "2025-12-31": {
+      "revenue": 200966000000,
+      "netIncome": 60458000000,
+      "operatingCashFlow": 115800000000,
+      "capex": 69691000000,
+      "receivables": 19769000000,
+      "assets": 366021000000,
+      "liabilities": 148778000000
+    },
+    "2024-12-31": {
+      "revenue": 164501000000,
+      "netIncome": 62360000000,
+      "operatingCashFlow": 91328000000,
+      "capex": 37256000000,
+      "receivables": 16994000000,
+      "assets": 276054000000,
+      "liabilities": 93417000000
+    }
+  },
+  "GOOGL": {
+    "2025-12-31": {
+      "revenue": 402836000000,
+      "netIncome": 132170000000,
+      "operatingCashFlow": 164713000000,
+      "capex": 91447000000,
+      "receivables": 62886000000,
+      "assets": 595281000000,
+      "liabilities": 180016000000
+    },
+    "2024-12-31": {
+      "revenue": 350018000000,
+      "netIncome": 100118000000,
+      "operatingCashFlow": 125299000000,
+      "capex": 52535000000,
+      "receivables": 52340000000,
+      "assets": 450256000000,
+      "liabilities": 125172000000
+    }
+  },
+  "MSFT": {
+    "2026-06-30": {
+      "revenue": 331839000000,
+      "netIncome": 133749000000,
+      "operatingCashFlow": 182935000000,
+      "capex": 115948000000,
+      "receivables": 80876000000,
+      "assets": 758376000000,
+      "liabilities": 315989000000
+    },
+    "2025-06-30": {
+      "revenue": 281724000000,
+      "netIncome": 101832000000,
+      "operatingCashFlow": 136162000000,
+      "capex": 64551000000,
+      "receivables": 69905000000,
+      "assets": 619003000000,
+      "liabilities": 275524000000
+    }
+  }
+}

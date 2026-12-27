@@ -16,7 +16,7 @@ describe("Live SEC EDGAR Ingestion Pipeline", () => {
     expect(cikInfo).not.toBeNull();
 
     if (cikInfo) {
-      const facts = await fetchLiveCompanyFacts(cikInfo.cik, cikInfo.ticker, cikInfo.displayName);
+      const facts = await fetchLiveCompanyFacts(cikInfo.cik, cikInfo.ticker, cikInfo.displayName, true);
       expect(facts).not.toBeNull();
       expect(facts!.length).toBeGreaterThan(0);
       expect(facts![0].company).toBe("MSFT");
@@ -37,7 +37,7 @@ describe("Live SEC EDGAR Ingestion Pipeline", () => {
       expect(cikInfo?.ticker).toBe(ticker);
 
       if (cikInfo) {
-        const facts = await fetchLiveCompanyFacts(cikInfo.cik, cikInfo.ticker, cikInfo.displayName);
+        const facts = await fetchLiveCompanyFacts(cikInfo.cik, cikInfo.ticker, cikInfo.displayName, true);
         expect(facts).not.toBeNull();
         expect(facts!.length).toBeGreaterThan(0);
         expect(facts![0].company).toBe(ticker);
@@ -47,7 +47,7 @@ describe("Live SEC EDGAR Ingestion Pipeline", () => {
 
   it.runIf(process.env.LIVE_SEC === "1")("runs full investigation pipeline for a loss-making or volatile ticker (INTC / TSLA)", async () => {
     const { runFullPipeline } = await import("../../src/server/application/investigation-service.js");
-    const investigation = await runFullPipeline("INTC");
+    const investigation = await runFullPipeline("INTC", undefined, undefined, true);
     expect(investigation.company).toBe("INTC");
     expect(investigation.facts.length).toBeGreaterThan(0);
     expect(investigation.calculations.length).toBeGreaterThan(0);
