@@ -61,7 +61,7 @@ for (const driver of ["sqlite","libsql"]) {
       const row=db instanceof TursoAdapter ? (await db.getClient().execute(count)).rows[0] : (db as any).db.prepare(count).get();
       expect(Number(row.n)).toBe(2);
       expect((await db.getVerificationLogs("NVDA")).map(l=>l.id)).toEqual(["genuine"]);
-      for (const ticker of ["NVDA","AAPL","INFY","TCS"]) {
+      for (const ticker of ["NVDA","AAPL","INTC","INFY","TCS"]) {
         const fresh=await loadInvestigation(ticker);
         const cached=await loadInvestigation(ticker);
         expect(JSON.parse(JSON.stringify(cached))).toEqual(JSON.parse(JSON.stringify(fresh)));

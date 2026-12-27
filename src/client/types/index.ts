@@ -93,7 +93,18 @@ export type InvestigationData = {
   findings: Finding[];
   claimChecks: ClaimCheck[];
   debate?: Debate;
+  signalCoverage?: { evaluated: number; unavailable: string[] };
   screening?: ScreeningCoverage[];
+  sectorClassification?: {
+    sector: "listed-manufacturer" | "nonfinancial" | "financial" | "unknown";
+    basis: "reviewed_override" | "financial_taxonomy" | "sec_sic_conservative" | "withheld";
+    sic?: string;
+    sicDescription?: string;
+    source: string;
+    sourceUrl?: string;
+    asOf?: string;
+    rationale: string;
+  };
   runId?: string;
   version?: import("../../shared/types/index.js").ReportVersion;
   peers?: string[];

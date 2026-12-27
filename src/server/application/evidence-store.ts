@@ -1,3 +1,4 @@
+import {isDomesticIndianCompany} from "../infrastructure/sources/live-india.js";
 import { randomUUID } from "node:crypto";
 import { CACHE_TTL_DAYS } from "../../shared/constants/index.js";
 import type { Investigation } from "../types/index.js";
@@ -40,7 +41,7 @@ export async function loadInvestigation(
 ): Promise<Investigation> {
   const identity = await identityFor(symbol);
   const {ticker,cik} = identity;
-  if (refresh && cik.startsWith("BSE-"))
+  if (refresh && isDomesticIndianCompany(ticker))
     throw Error("Domestic coverage uses fixed annual statements. No live refresh is available.");
 
   // A regular read can serve the previous version while an explicit refresh runs.

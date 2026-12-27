@@ -1,9 +1,15 @@
+import {fetchBseFacts} from "../infrastructure/sources/bse.js";
+import {financialSector} from "../../shared/financial.js";
+import {consecutive} from "../domain/annual-inputs.js";
+import {fetchNseFacts} from "../infrastructure/sources/nse.js";
+import { detectAnomalies, generateFindingsFromAnomalies, signalCoverage } from "../domain/findings.js";
 import { runForensicSuite, type Sector } from "../domain/forensic-models.js";
 import type { Fact, Period } from "../../shared/types/index.js";
 import type { Investigation } from "../types/index.js";
 import { buildCoreCalculations } from "../domain/calculations.js";
 import { resolveCik } from "../infrastructure/sources/live-cik.js";
-import { pinnedUS, fetchLiveCompanyFacts } from "../infrastructure/sources/live-edgar.js";
+import { pinnedUS, fetchLiveCompanyFacts, getSicMetaForFacts } from "../infrastructure/sources/live-edgar.js";
+import { resolveSectorClassification } from "../domain/sic-eligibility.js";
 import { isDomesticIndianCompany, fetchDomesticIndianFacts } from "../infrastructure/sources/live-india.js";
 
 export type ProgressCallback = (stage: string, progress: number, message: string) => void;
@@ -24,14 +30,21 @@ export async function runFullPipeline(
   onProgress?.("ingesting_facts", 25, `Parsing statutory disclosures for ${cikInfo.displayName} (${cikInfo.ticker})...`);
 
   let liveFacts: Fact[] | null = null;
+  let sicMeta: ReturnType<typeof getSicMetaForFacts>;
   const isIndian = isDomesticIndianCompany(cikInfo.ticker);
-  if (cikInfo.cik.startsWith("BSE-") && !isIndian) throw Error("Domestic coverage is limited to INFY and TCS while we reconcile filings.");
+  const nse=!isIndian && /^(BSE|NSE)-/.test(cikInfo.cik);
   if (isIndian) {
     liveFacts = fetchDomesticIndianFacts(cikInfo.ticker);
+  } else if(nse && cikInfo.ticker.endsWith(".BO")){
+    liveFacts=await fetchBseFacts(cikInfo.ticker,cikInfo.cik);
+  } else if(nse){
+    liveFacts=await fetchNseFacts(cikInfo.ticker,cikInfo.cik);
   } else {
     try {
       liveFacts = await fetchLiveCompanyFacts(cikInfo.cik, cikInfo.ticker, cikInfo.displayName, latest);
+      if (liveFacts) sicMeta = getSicMetaForFacts(liveFacts);
     } catch (cause) {
+      if(cause instanceof Error && cause.message.startsWith("Unable to retrieve comparable")) throw cause;
       if (cause instanceof Error && ["AbortError", "TimeoutError"].includes(cause.name))
         throw Error("SEC request timed out.", {cause});
       throw Error("Filing source unavailable.", {cause});
@@ -49,16 +62,31 @@ export async function runFullPipeline(
     throw new Error(`${cikInfo.displayName} does not have sufficient multi-year filings to compute YoY growth.`);
   }
 
+  if(!isIndian && !pinnedUS.has(cikInfo.ticker)){
+    const [current,prior]=periods;
+    if(!consecutive(current,prior)) throw Error("Unable to retrieve comparable consecutive annual periods.");
+  }
+
   onProgress?.("calculating", 75, "Calculating changes from annual statements…");
-  // Reviewed issuers only. The SEC ticker directory does not establish sector.
-  const reviewed = new Set(["0001045810", "0000320193", "BSE-500209", "BSE-532540"]);
-  const sector: Sector = reviewed.has(cikInfo.cik) ? "nonfinancial" : "unknown";
+  // Reviewed issuers take precedence; US GAAP filers also use documented conservative
+  // SEC SIC eligibility (never blanket-whitelisted, never Altman manufacturer).
+  const financial=financialSector(liveFacts);
+  const sectorClassification = resolveSectorClassification({
+    cik: cikInfo.cik,
+    facts: liveFacts,
+    financialDetected: Boolean(financial),
+    sicMeta,
+  });
+  const sector: Sector = sectorClassification.sector;
   const core = buildCoreCalculations(cikInfo.ticker, liveFacts, periods[0], periods[1]);
   const suite = runForensicSuite(cikInfo.ticker, liveFacts, periods, sector);
+  const anomalies = financial ? [] : detectAnomalies(cikInfo.ticker,core);
+  const findings = generateFindingsFromAnomalies(cikInfo.ticker,core,anomalies,isIndian || nse);
   return {
     company:cikInfo.ticker, displayName:cikInfo.displayName, cik:cikInfo.cik,
     facts:liveFacts, calculations:[...core, ...suite.calculations], screening:suite.screening,
-    findings:[], anomalies:[], claimChecks:[],
+    sectorClassification,
+    findings, anomalies, signalCoverage:signalCoverage(core), claimChecks:[],
     isLiveMode: !isIndian && (latest || !pinnedUS.has(cikInfo.ticker))
   };
 }

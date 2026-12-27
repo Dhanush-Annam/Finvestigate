@@ -1,11 +1,12 @@
+import { validUnit } from "../../domain/annual-inputs.js";
 import { randomUUID } from "node:crypto";
 import type { Investigation } from "../../types/index.js";
-import { FactSchema, CalculationSchema } from "../../../shared/types/index.js";
+import { FactSchema, CalculationSchema, FindingSchema } from "../../../shared/types/index.js";
 import type { ReportVersion, VersionListItem } from "../../../shared/types/index.js";
 import type { SaveOptions } from "./repository-interface.js";
 
-export const FORMULA_VERSION = "annual-2026.12.1";
-export const SOURCE_VERSION = "filings-2026.12.1";
+export const FORMULA_VERSION = "annual-2026.12.3";
+export const SOURCE_VERSION = "filings-2026.12.10";
 export const CURRENT_SQL = "SELECT run_id FROM investigation_runs WHERE company_ticker=? AND is_current=1";
 export const PUBLISHED_SQL = `SELECT s.report_json FROM report_snapshots s
   JOIN investigation_runs r ON r.run_id=s.run_id
@@ -47,9 +48,9 @@ export function reusable(report: Investigation | null, ticker: string, cik: stri
   const v = report?.version;
   return !!report && !!v && report.company === ticker && report.cik === cik &&
     v.runId === report.runId && v.formulaVersion === FORMULA_VERSION && v.sourceVersion === SOURCE_VERSION &&
-    v.source === (report.isLiveMode ? "sec" : "example") && !!report.facts.length &&
+    v.source === (report.isLiveMode ? ticker.endsWith(".BO")?"bse":/^(NSE|BSE)-/.test(cik)?"nse":"sec" : "example") && !!report.facts.length &&
     report.facts.every(f => f.company === ticker && f.runId === report.runId &&
-      f.unit === v.currency && f.provenance?.taxonomy === v.standard);
+      validUnit(f.metric,f.unit,v.currency) && f.provenance?.taxonomy === (f.metric === "closingPrice" ? "market" : v.standard));
 }
 
 type Statement = {sql: string; args: (string | number | null)[]};
@@ -67,7 +68,7 @@ export function preparePublication(draft: Investigation, options: SaveOptions = 
   const facts = investigation.facts;
   const version: ReportVersion = {
     runId, savedAt: nowIso, formulaVersion: FORMULA_VERSION, sourceVersion: SOURCE_VERSION,
-    source: investigation.isLiveMode ? "sec" : "example",
+    source: investigation.isLiveMode ? ticker.endsWith(".BO")?"bse":/^(NSE|BSE)-/.test(investigation.cik)?"nse":"sec" : "example",
     sourceAsOf: facts.map(f => f.provenance?.asOf ?? f.filingDate ?? "").sort().at(-1) || null,
     periodEnd: facts.map(f => f.period.endDate).sort().at(-1) ?? null,
     currency: facts[0]?.unit ?? "unknown", standard: facts[0]?.provenance?.taxonomy ?? "unknown",
@@ -259,6 +260,8 @@ export function preparePublication(draft: Investigation, options: SaveOptions = 
         !investigation.screening?.every(s => (s.status === "available") === Boolean(s.calcId)) ||
         !facts.every(f => FactSchema.safeParse(f).success && f.provenance &&
           f.provenance.scale > 0 && f.value === f.provenance.originalValue * f.provenance.scale) ||
+        !investigation.findings.every(f=>FindingSchema.safeParse(f).success && f.calculationRefs.length &&
+          f.evidence.every(e=>!e.calculationRef || f.calculationRefs.includes(e.calculationRef))) ||
         !investigation.calculations.every(c => CalculationSchema.safeParse(c).success && c.inputFactIds.length))
       throw Error("Report contains incomplete or incompatible evidence.");
   }

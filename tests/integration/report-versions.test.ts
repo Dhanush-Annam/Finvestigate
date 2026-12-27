@@ -20,11 +20,44 @@ afterEach(() => {
 
 describe.each(driverNames)("%s immutable publications", driver => {
   async function open(file = ":memory:") {
-    const db = driver === "sqlite" ? new SqliteAdapter(file) : new TursoAdapter({url:"file:"+file});
+    const db = driver === "sqlite" ? new SqliteAdapter(file) : new TursoAdapter({url:"file:"+encodeURI(file).replaceAll("#","%23").replaceAll("?","%3F").replaceAll("%5C","/")});
     await db.init();
     setRepositoryForTest(db);
     return db;
   }
+
+  it("retains generated signals and their inputs through restart and export",async()=>{
+    const file = join(tmpdir(),"signals-"+randomUUID()+".db").replaceAll("\\","/");
+    let db = await open(file);
+    try {
+      const {reportSections} = await import("../../src/client/report.js");
+      const apple = await loadInvestigation("AAPL");
+      const clean = await loadInvestigation("NVDA");
+      expect(apple.findings).toHaveLength(2);
+      expect(clean.signalCoverage).toEqual({evaluated:6,unavailable:[]});
+      expect(clean.findings).toEqual([]);
+      const exported = reportSections(apple).flatMap(s=>s.rows).join("\n");
+      for (const finding of apple.findings) {
+        expect(exported).toContain(finding.claim);
+        for (const id of finding.calculationRefs) {
+          const calc = apple.calculations.find(c=>c.calcId===id)!;
+          expect(exported).toContain(id);
+          for (const input of calc.inputFactIds) expect(exported).toContain(input);
+        }
+      }
+      await db.close();
+      db = await open(file);
+      for (const saved of [apple,clean]) {
+        expect(await loadInvestigation(saved.company)).toEqual(saved);
+        expect(await readVersion(saved.company,saved.runId!)).toEqual(saved);
+      }
+    } finally {
+      await db.close();
+      await unlink(file).catch(error=>{
+        if (process.platform !== "win32" || error.code !== "EBUSY") throw error;
+      });
+    }
+  });
 
   it("backs up ambiguous legacy pointers and chooses the most recent report once",async()=>{
     const db = driver === "sqlite" ? new SqliteAdapter(":memory:") : new TursoAdapter({url:"file::memory:"});

@@ -1,3 +1,4 @@
+import {financialSector} from "../shared/financial.js";
 import type { Calculation, Fact, Finding } from "../shared/types/index.js";
 import { displayCalculationValue, displayValue, labelFor, type InvestigationData } from "./types/index.js";
 import { annualSeries } from "./series.js";
@@ -23,19 +24,30 @@ export function comparison(data: InvestigationData) {
   return { calc, answer: "In " + cash.period.label + ", operating cash flow " + change + "." };
 }
 
+export function signalSummary(d: InvestigationData) {
+  const sector=financialSector(d.facts);
+  if(sector) return sector+" annual comparisons. Industrial cash-flow checks and forensic scores do not apply. Capital adequacy and solvency are not assessed.";
+  if (!d.signalCoverage) return "Signal coverage was not recorded for this version.";
+  const {evaluated,unavailable} = d.signalCoverage;
+  return evaluated+" of "+(evaluated+unavailable.length)+" checks ran. "+
+    (unavailable.length ? "Unavailable · "+unavailable.join(", ")+". " : "")+
+    (d.findings.length ? "Review the cited calculations before drawing conclusions." :
+      evaluated ? "No checks triggered. This does not rule out risk." : "No conclusions are available.");
+}
+
 export function reportSections(d: InvestigationData) {
   const v = d.version;
   return [
     { title: d.displayName + " (" + d.company + ")", rows: [
-      [v?.source === "sec" ? "SEC filings" : "Historical example", "Year ended " + (v?.periodEnd ?? "unknown"),
+      [v?.source === "nse" || v?.source==="bse" ? d.facts[0].source : v?.source === "sec" ? "SEC filings" : "Filing snapshot", "Year ended " + (v?.periodEnd ?? "unknown"),
        "Source as of " + (v?.sourceAsOf ?? "unknown"), v?.currency, v?.standard].join(" · "),
       [v?.runId ?? d.runId, v?.savedAt, v?.sourceVersion, v?.formulaVersion].join(" · "),
-      comparison(d).answer,
+      financialSector(d.facts)?signalSummary(d):comparison(d).answer,
     ] },
-    { title: "Signals", rows: d.findings.map(f => [
+    { title: "Signals", rows: [signalSummary(d), ...d.findings.map(f => [
       needsReview(f) ? "Review" : "Observation", f.severity, f.signalName || f.category, f.claim,
       f.threshold, f.financialRationale, f.contradictoryEvidence, f.whatToInvestigateNext, ...f.calculationRefs,
-    ].filter(Boolean).join(" · ")) },
+    ].filter(Boolean).join(" · "))] },
     { title: "Screening coverage", rows: (d.screening ?? []).map(s =>
       [s.name, s.status.replaceAll("_"," "), s.calcId, ...s.reasons].filter(Boolean).join(" · ")) },
     { title: "Calculations", rows: d.calculations.map(c =>
