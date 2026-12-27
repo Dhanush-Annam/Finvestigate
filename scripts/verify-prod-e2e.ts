@@ -1,23 +1,19 @@
-import { once } from "node:events";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Express } from "express";
+import { listenOnFetchSafeServer } from "./safe-port.mjs";
 
 const TEST_API_KEY = crypto.randomUUID();
 
 async function run() {
   Object.assign(process.env,{
     NODE_ENV:"production", ENABLE_MODEL_BRIEFS:"false",
-    TURSO_DATABASE_URL:"", SQLITE_PATH:":memory:", VERCEL:"",
+    FINVESTIGATE_V2_TURSO_URL:"", FINVESTIGATE_V2_TURSO_TOKEN:"", SQLITE_PATH:":memory:", VERCEL:"",
     LOG_LEVEL:"silent", API_SECRET_KEY:TEST_API_KEY, ALLOWED_ORIGINS:"http://localhost:3001",
   });
   const url = pathToFileURL(resolve("server-dist/server/api/server.js"));
   const { app }: { app: Express } = await import(url.href);
-  const server = app.listen(0,"127.0.0.1");
-  await once(server,"listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw Error("Missing local test port.");
-  const PORT = address.port;
+  const { server, port: PORT } = await listenOnFetchSafeServer(() => app.listen(0, "127.0.0.1"));
   console.log("Testing compiled app on loopback port",PORT);
   const checks = [];
 
@@ -75,8 +71,9 @@ async function run() {
     });
     const infy = await (await fetch(`http://127.0.0.1:${PORT}/api/investigations/INFY`)).json();
     checks.push({
-      name: "Insufficient evidence leaves all four Infosys screens unscored",
-      pass: infy.screening?.length === 4 && infy.screening.every((s:any) => s.reasons.length && !s.calcId),
+      name: "Infosys accruals use consolidated assets and three unsupported scores remain withheld",
+      pass: infy.screening?.length === 4 && infy.screening.filter((s:any) => s.reasons.length && !s.calcId).length === 3 &&
+        infy.calculations.some((c:any)=>c.metric==="sloan_accrual_ratio" && c.value === -4512/152435),
     });
 
     const aaplRes = await fetch(`http://127.0.0.1:${PORT}/api/investigations/AAPL`);
@@ -84,6 +81,20 @@ async function run() {
     checks.push({
       name: "GET /api/investigations/AAPL returns complete investigation data",
       pass: aaplRes.status === 200 && aaplJson.company === "AAPL" && aaplJson.facts?.length > 0,
+    });
+
+    checks.push({
+      name:"Apple signals and both new scores link to reported inputs",
+      pass:aaplJson.findings?.length === 2 && aaplJson.findings.every((f:any)=>f.calculationRefs.every((id:string)=>
+        aaplJson.calculations.some((c:any)=>c.calcId===id))) &&
+        aaplJson.calculations.some((c:any)=>c.metric==="piotroski_f_score" && c.value===7) &&
+        aaplJson.calculations.some((c:any)=>c.metric==="beneish_m_score" && Math.abs(c.value+2.228832)<1e-6),
+    });
+    const intel = await (await fetch(`http://127.0.0.1:${PORT}/api/investigations/INTC`)).json();
+    checks.push({
+      name:"Intel Z-score has a dated price and traced manufacturing inputs",
+      pass:intel.facts.some((f:any)=>f.metric==="closingPrice" && f.provenance.asOf==="2025-12-26") &&
+        intel.calculations.some((c:any)=>c.metric==="altman_z_score" && Math.abs(c.value-2.072998)<1e-6),
     });
 
     const base = `http://127.0.0.1:${PORT}/api/investigations`;
@@ -105,7 +116,7 @@ async function run() {
 
     const ready = await fetch("http://127.0.0.1:"+PORT+"/api/ready");
     checks.push({name:"Production database is readable and release metadata matches",
-      pass:ready.ok && (await ready.json()).status === "ready" && h1Json.version === "2.0.0-rc.1"});
+      pass:ready.ok && (await ready.json()).status === "ready" && h1Json.version === "2.0.0-rc.2"});
     const deepLink = await fetch("http://127.0.0.1:"+PORT+"/company/NVDA/lineage?version="+saved.runId);
     checks.push({name:"A saved Evidence URL reloads the client",pass:deepLink.ok && (await deepLink.text()) === rootText});
     const endpoint = base+"/NVDA/versions/"+saved.runId;
@@ -182,8 +193,32 @@ async function run() {
 
   } finally {
     console.log("Shutting down production server...");
-    server.close();
-    await once(server,"close");
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const done = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(forceTimer);
+        clearTimeout(timeoutTimer);
+        if (err) reject(err);
+        else resolve();
+      };
+      // Register close/error handlers before calling close() to avoid missing synchronous close.
+      server.once("close", () => done());
+      server.once("error", (err) => done(err));
+      const forceTimer = setTimeout(() => {
+        server.closeAllConnections?.();
+      }, 250);
+      const timeoutTimer = setTimeout(() => {
+        done(new Error("Production server failed to shut down within 5000ms."));
+      }, 5000);
+      forceTimer.unref();
+      timeoutTimer.unref();
+      server.close((err) => {
+        if (err) done(err);
+      });
+      server.closeIdleConnections?.();
+    });
     console.log("Server stopped.");
   }
 
