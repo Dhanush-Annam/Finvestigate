@@ -60,6 +60,7 @@ it.each([
   ["LLM_BULL_MODEL", "openrouter/auto"], ["OPENAI_API_KEY", ""], ["GEMINI_FREE_TIER", "true"],
   ["OPENAI_BASE_URL", "https://example.invalid/v1"], ["LLM_FALLBACK_PROVIDERS", "openai@gpt-4o"],
   ["LLM_REVIEW_FALLBACK_PROVIDERS", "openai@gpt-4o"], ["LLM_BEAR_FALLBACK_MODEL", writer],
+  ["LLM_BULL_FALLBACK_PROVIDER", "gemini"], ["LLM_JUDGE_FALLBACK_MODEL", writer],
   ["LLM_ATTEMPT_TIMEOUT_MS","oops"], ["PUBLIC_AI_MAX_TOKENS_PER_STAGE", "2049"], ["PUBLIC_AI_PER_CLIENT_DAILY_RUNS", "1"],
   ["PUBLIC_AI_PER_MODEL_MINUTE_REQUESTS", "0"], ["PUBLIC_AI_PER_RUN_TIMEOUT_MS", "90001"],
 ] as const)("rejects missing, conflicting or unsafe private setting %s=%s", (key, value) => {

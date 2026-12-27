@@ -20,9 +20,8 @@ import {
   type PublicAIStore,
 } from "../../src/server/infrastructure/llm/public-ai-store.js";
 import {
-  MIN_BEAR_FALLBACK_REMAINING_MS,
-  MIN_JUDGE_RESERVE_MS,
-  classifyTransientBearFallback,
+  MIN_BACKUP_SLOT_MS,
+  classifyTransientFallback,
   generateStructuredAIDebate,
   type DebateModelCaller,
 } from "../../src/server/infrastructure/llm/debate-pipeline.js";
@@ -178,10 +177,20 @@ describe("Opt-in free Bear failover configuration & safety guards", () => {
     expect(parsePublicAIConfig().ok).toBe(true);
   });
 
+  it("does not grant legacy 40/day default to non-legacy Bear backup plans", () => {
+    // Non-legacy Bear backup using a distinct Gemini model stays at the default 20/model/day cap.
+    configureFailoverEnv({ LLM_BEAR_FALLBACK_MODEL: "gemini-3.5-flash-lite" });
+    const distinctBackup = parsePublicAIConfig();
+    expect(distinctBackup.ok).toBe(true);
+    if (distinctBackup.ok) expect(distinctBackup.config.perModelDailyRequests).toBe(20);
+
+    // Non-legacy Bear primary reusing Bull's model fails closed against the default 20/model/day cap.
+    configureFailoverEnv({ LLM_BEAR_MODEL: "z-ai/glm-5.3:free" });
+    expect(parsePublicAIConfig().ok).toBe(false);
+  });
+
   it("rejects unsafe fallback configs (partial env, non-public, unlisted, paid, auto-router, Judge/Bear collision, missing key/flag)", () => {
     const cases: Array<[string, Record<string, string>]> = [
-      ["other free backup", { LLM_BEAR_FALLBACK_MODEL: "gemini-3.5-flash-lite" }],
-      ["other free primary", { LLM_BEAR_MODEL: "z-ai/glm-5.3:free" }],
       ["implicit free only", { LLM_FREE_ONLY: "" }],
       ["above daily limit", { PUBLIC_AI_GLOBAL_DAILY_RUNS: "21" }],
       ["provider only", { LLM_BEAR_FALLBACK_MODEL: "" }],
@@ -207,27 +216,27 @@ describe("Opt-in free Bear failover configuration & safety guards", () => {
   });
 
   it("classifies only transient upstream 429, 5xx, network, and timeout for Bear fallback", () => {
-    expect(classifyTransientBearFallback({ data: null, error: "quota", stats: { latencyMs: 1, status: 429 } })).toBe("quota_429");
-    expect(classifyTransientBearFallback({ data: null, error: "http", stats: { latencyMs: 1, status: 500 } })).toBe("upstream_5xx");
-    expect(classifyTransientBearFallback({ data: null, error: "http", stats: { latencyMs: 1, status: 503 } })).toBe("upstream_5xx");
-    expect(classifyTransientBearFallback({ data: null, error: "network", stats: { latencyMs: 1, causeCode: "connection_reset" } })).toBe("network");
-    expect(classifyTransientBearFallback({ data: null, error: "timeout", stats: { latencyMs: 1, causeCode: "timeout" } })).toBe("timeout");
+    expect(classifyTransientFallback({ data: null, error: "quota", stats: { latencyMs: 1, status: 429 } })).toBe("quota_429");
+    expect(classifyTransientFallback({ data: null, error: "http", stats: { latencyMs: 1, status: 500 } })).toBe("upstream_5xx");
+    expect(classifyTransientFallback({ data: null, error: "http", stats: { latencyMs: 1, status: 503 } })).toBe("upstream_5xx");
+    expect(classifyTransientFallback({ data: null, error: "network", stats: { latencyMs: 1, causeCode: "connection_reset" } })).toBe("network");
+    expect(classifyTransientFallback({ data: null, error: "timeout", stats: { latencyMs: 1, causeCode: "timeout" } })).toBe("timeout");
 
     // Must NOT trigger fallback
-    expect(classifyTransientBearFallback({ data: null, error: "quota", stats: { latencyMs: 1, causeCode: "pre_dispatch_error" } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "quota", stats: { latencyMs: 1, causeCode: "pre_dispatch_error" } })).toBeNull();
     for (const causeCode of ["tls_error", "abort", "pre_dispatch_error"] as const) {
-      expect(classifyTransientBearFallback({ error: "network", stats: { causeCode } })).toBeNull();
+      expect(classifyTransientFallback({ error: "network", stats: { causeCode } })).toBeNull();
     }
-    expect(classifyTransientBearFallback({ data: null, error: "http", stats: { latencyMs: 1, status: 400 } })).toBeNull();
-    expect(classifyTransientBearFallback({ data: null, error: "http", stats: { latencyMs: 1, status: 422 } })).toBeNull();
-    expect(classifyTransientBearFallback({ data: null, error: "auth", stats: { latencyMs: 1, status: 401 } })).toBeNull();
-    expect(classifyTransientBearFallback({ data: null, error: "auth", stats: { latencyMs: 1, status: 403 } })).toBeNull();
-    expect(classifyTransientBearFallback({ data: null, error: "invalid_json", stats: { latencyMs: 1, status: 200 } })).toBeNull();
-    expect(classifyTransientBearFallback({ data: null, error: "truncated", stats: { latencyMs: 1, status: 200 } })).toBeNull();
-    expect(classifyTransientBearFallback({ data: null, error: "disabled", stats: { latencyMs: 1 } })).toBeNull();
-    expect(classifyTransientBearFallback({ data: null, error: "internal", stats: { latencyMs: 1 } })).toBeNull();
-    expect(classifyTransientBearFallback({ data: null, error: "network", stats: { latencyMs: 1, causeCode: "redirect_blocked" } })).toBeNull();
-    expect(classifyTransientBearFallback({ data: null, error: "timeout", stats: { latencyMs: 1, causeCode: "pre_dispatch_error" } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "http", stats: { latencyMs: 1, status: 400 } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "http", stats: { latencyMs: 1, status: 422 } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "auth", stats: { latencyMs: 1, status: 401 } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "auth", stats: { latencyMs: 1, status: 403 } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "invalid_json", stats: { latencyMs: 1, status: 200 } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "truncated", stats: { latencyMs: 1, status: 200 } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "disabled", stats: { latencyMs: 1 } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "internal", stats: { latencyMs: 1 } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "network", stats: { latencyMs: 1, causeCode: "redirect_blocked" } })).toBeNull();
+    expect(classifyTransientFallback({ data: null, error: "timeout", stats: { latencyMs: 1, causeCode: "pre_dispatch_error" } })).toBeNull();
   });
 });
 
@@ -260,9 +269,8 @@ describe("End-to-end HTTP failover, caching, independence, and safe logging", ()
       const options = {
         totalTimeoutMs: cfg.config.perRunTimeoutMs,
         pinnedRoutes: cfg.config.routes,
-        bearFallbackRoute: cfg.config.routes.bearFallback,
+        dispatchGuard: () => true,
         stageBudgets: cfg.config.stageBudgets,
-        bearFallbackBudget: cfg.config.stageBudgets.bearFallback,
       };
       const result = await generateStructuredAIDebate(nvda, options);
       expect(budgets).toEqual([30_000, 30_000, 30_000, 30_000]);
@@ -274,13 +282,13 @@ describe("End-to-end HTTP failover, caching, independence, and safe logging", ()
         deadline: 45_000,
         caller: async (stage, sys, input, ms) => {
           calls.push(ms);
-          now += stage === "bull" ? 12_000 : stage === "bear" ? 10_000 : 23_000;
+          now += stage === "bull" ? 9_000 : stage === "bear" ? 10_000 : 26_000;
           const route = cfg.config.routes[stage];
           return { data: makeStructuredMockPayload(sys, input),
             stats: { latencyMs: 1, ...route, requestedModel: route.model, actualModel: route.model } };
         },
       });
-      expect(calls).toEqual([15_000, 11_000, 23_000]);
+      expect(calls).toEqual([21_000, 20_000, 26_000]);
       expect(late.stages.judge.code).toBe("timeout");
       expect(late.status).toBe("partial");
     } finally {
@@ -549,8 +557,7 @@ describe("End-to-end HTTP failover, caching, independence, and safe logging", ()
       const res = await generateStructuredAIDebate(nvda, {
         caller,
         totalTimeoutMs: 40_000,
-        pinnedRoutes,
-        bearFallbackRoute: pinnedRoutes.bull,
+        pinnedRoutes: { ...pinnedRoutes, bearFallback: pinnedRoutes.bull },
       });
       expect(bearCalls, mode).toBe(1);
       expect(res.status, mode).toBe("partial");
@@ -576,8 +583,7 @@ describe("End-to-end HTTP failover, caching, independence, and safe logging", ()
     let bearAttempts = 0;
     const bothFailRes = await generateStructuredAIDebate(nvda, {
       totalTimeoutMs: 40_000,
-      pinnedRoutes,
-      bearFallbackRoute: pinnedRoutes.bull,
+      pinnedRoutes: { ...pinnedRoutes, bearFallback: pinnedRoutes.bull },
       caller: async (stage, sys, input, timeoutMs, _a, routeOverride) => {
         if (stage === "bull") {
           return {
@@ -589,7 +595,7 @@ describe("End-to-end HTTP failover, caching, independence, and safe logging", ()
           bearAttempts++;
           if (bearAttempts === 2) {
             expect(routeOverride).toEqual(pinnedRoutes.bull);
-            expect(timeoutMs).toBeLessThanOrEqual(40_000 - MIN_JUDGE_RESERVE_MS);
+            expect(timeoutMs).toBeLessThanOrEqual(40_000 - MIN_BACKUP_SLOT_MS);
           }
           return {
             data: null,
@@ -618,12 +624,11 @@ describe("End-to-end HTTP failover, caching, independence, and safe logging", ()
       primaryStatus: 503,
     });
 
-    // 2. Insufficient remaining time (< MIN_BEAR_FALLBACK_REMAINING_MS + MIN_JUDGE_RESERVE_MS) skips fallback
+    // 2. Insufficient remaining time (< MIN_BACKUP_SLOT_MS + MIN_BACKUP_SLOT_MS) skips fallback
     let tightBearAttempts = 0;
     const tightRes = await generateStructuredAIDebate(nvda, {
-      totalTimeoutMs: MIN_BEAR_FALLBACK_REMAINING_MS + MIN_JUDGE_RESERVE_MS - 500,
-      pinnedRoutes,
-      bearFallbackRoute: pinnedRoutes.bull,
+      totalTimeoutMs: MIN_BACKUP_SLOT_MS + MIN_BACKUP_SLOT_MS - 500,
+      pinnedRoutes: { ...pinnedRoutes, bearFallback: pinnedRoutes.bull },
       caller: async (stage, sys, input) => {
         if (stage === "bull") {
           return {
@@ -646,8 +651,7 @@ describe("End-to-end HTTP failover, caching, independence, and safe logging", ()
     // 3. Judge actualModel colliding with Bear fallback/Bull model is rejected
     const collisionRes = await generateStructuredAIDebate(nvda, {
       totalTimeoutMs: 40_000,
-      pinnedRoutes,
-      bearFallbackRoute: pinnedRoutes.bull,
+      pinnedRoutes: { ...pinnedRoutes, bearFallback: pinnedRoutes.bull },
       caller: async (stage, sys, input, _t, _a, routeOverride) => {
         if (stage === "bull") {
           return {
@@ -717,8 +721,8 @@ describe("End-to-end HTTP failover, caching, independence, and safe logging", ()
         bull: { provider: "gemini", model: "gemini-3.1-flash-lite" },
         bear: { provider: "openrouter", model: "prime-intellect/intellect-4:free" },
         judge: { provider: "groq", model: "openai/gpt-oss-20b" },
+        bearFallback: { provider: "gemini", model: "gemini-3.1-flash-lite" },
       },
-      bearFallbackRoute: { provider: "gemini", model: "gemini-3.1-flash-lite" },
       caller: async (stage, sys, input, _t, _a, routeOverride) => {
         if (stage === "bull") {
           return { data: makeStructuredMockPayload(sys, input), stats: { latencyMs: 5, provider: "gemini", requestedModel: "gemini-3.1-flash-lite", actualModel: "gemini-3.1-flash-lite" } };
