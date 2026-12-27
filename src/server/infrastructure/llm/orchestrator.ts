@@ -2,8 +2,16 @@ import type { Debate } from "../../../shared/types/index.js";
 import { pointFor } from "../../../shared/assertions.js";
 import type { Investigation } from "../../types/index.js";
 import { checkModelOutput } from "../../domain/assertions.js";
-import { generateLiveDebate } from "./live-debate.js";
-import { requestJSON, selectedProvider, type Provider } from "./provider.js";
+import {
+  buildDeterministicDebate,
+  debateResponseToLegacyDebate,
+  generateStructuredAIDebate,
+  type DebateOptions,
+} from "./debate-pipeline.js";
+import { requestJSON, routedJSON, recordVerification, debateReady, freeOnly, type Provider } from "./provider.js";
+
+export { buildDebateCatalogue, buildDeterministicDebate, generateStructuredAIDebate, DebateCoordinator } from "./debate-pipeline.js";
+export type { BearDebateCandidate, DebateCandidate, DebateCatalogue, DebateModelCaller, DebateOptions } from "./debate-pipeline.js";
 
 const samplePoint = (year:number, value:number) => ({
   refId:"EXAMPLE-REV-FY"+year,type:"FACT",metric:"revenue",
@@ -28,23 +36,24 @@ export const instruction = [
 // model response never becomes a successful deterministic result.
 export async function generateVerifiedBrief(
   report: Investigation,
-  request: Provider | ((system:string, input:string) => Promise<unknown>) | undefined = selectedProvider(),
+  request: Provider | ((system:string, input:string) => Promise<unknown>) | undefined = undefined,
 ) {
   const snapshot = structuredClone(report);
   const {company,runId,version} = snapshot;
   if (!runId || runId !== version?.runId)
     return {pass:false as const, code:"version", reason:"Open a saved report first."};
-  if (!request)
-    return {pass:false as const, code:"disabled", reason:"No model configured."};
+
   const points = [...snapshot.facts,...snapshot.calculations]
     .filter(r => r.value !== null && (r.type === "CALCULATION" || r.availability === "reported"))
     .map(pointFor);
   try {
     const input = JSON.stringify({company,runId,points});
-    if (typeof request === "string") {
-      const {data,stats,error} = await requestJSON(request,instruction,input);
+    if (typeof request !== "function") {
+      const {data,stats,error} = request ? await requestJSON(request,instruction,input) : await routedJSON("brief",instruction,input);
       if (error) return {pass:false as const,code:error,reason:"No usable model response.",stats};
-      return {...checkModelOutput(snapshot,data),stats};
+      const verified=checkModelOutput(snapshot,data);
+      recordVerification(verified.pass);
+      return {...verified,stats};
     }
     const output = await request(instruction,input);
     if (output != null) return checkModelOutput(snapshot,output);
@@ -54,12 +63,22 @@ export async function generateVerifiedBrief(
   return {pass:false as const, code:"provider", reason:"The model returned no usable response."};
 }
 
-// Legacy callers expect a Debate. Free-form arguments and verdicts cannot
-// satisfy the assertion contract and must never receive an AI verification label.
+// Runs the real three-stage Bull -> Bear -> Judge structured pipeline when an
+// immutable runId and eligible free-only model (or injected caller) are available.
+// Falls back cleanly to deterministic comparison and NEVER labels partial/failed
+// output as AI-verified.
 export async function generateConstrainedAIDebate(
   investigation: Investigation,
-  _onStageChange?: (stage: "bull" | "bear" | "judge", message: string) => void
+  onStageChange?: (stage: "bull" | "bear" | "judge", message: string) => void,
+  options?: DebateOptions,
 ): Promise<Debate> {
-  const {company,displayName,calculations,findings,facts} = investigation;
-  return {...generateLiveDebate(company,displayName,calculations,findings,facts),mode:"deterministic_fallback"};
+  if ((investigation.runId && investigation.runId === investigation.version?.runId) && (options?.caller || (freeOnly() && debateReady()))) {
+    const structured = await generateStructuredAIDebate(investigation, { ...options, onStageChange });
+    return debateResponseToLegacyDebate(structured);
+  }
+  const fallback = buildDeterministicDebate(investigation, {
+    status: "fallback",
+    label: "Deterministic Evidence Comparison (No AI Used)",
+  });
+  return debateResponseToLegacyDebate(fallback);
 }
