@@ -13,12 +13,13 @@ import {
   isPublicAIStore,
   msUntilNextUtcDay,
   parsePublicAIConfig,
+  reservationSlots,
   parsePrivateAIConfig,
   sanitizeDebateForPersistence,
   verifyCachedDebate,
 } from "../infrastructure/llm/public-ai-store.js";
 import { canAccessPrivateDebate, grantPrivateDispatch, secretsEqual } from "../infrastructure/llm/private-access.js";
-import { providers, privateMode, freeOnly, aiReady, debateReady, providerStatus, routePlan } from "../infrastructure/llm/provider.js";
+import { backupSlot, debateStages, providers, privateMode, freeOnly, aiReady, debateReady, providerStatus, routePlan } from "../infrastructure/llm/provider.js";
 import { checkAssertion } from "../domain/assertions.js";
 import cors from "cors";
 import express from "express";
@@ -380,13 +381,12 @@ function debateBudgetNote(remaining: number, total: number, hasClientCap: boolea
   return hasClientCap ? `${base} Best-effort per-client limits may also apply.` : base;
 }
 
-const DEBATE_STAGE_ORDER = ["bull", "bear", "judge"] as const;
-type DebateStageKey = (typeof DEBATE_STAGE_ORDER)[number];
+type DebateStageKey = (typeof debateStages)[number];
 
 function firstUnsuccessfulStage(stages: Record<DebateStageKey, { state: string }>): DebateStageKey | undefined {
   return (
-    DEBATE_STAGE_ORDER.find((s) => stages[s].state === "failed" || stages[s].state === "rejected") ??
-    DEBATE_STAGE_ORDER.find((s) => stages[s].state !== "verified")
+    debateStages.find((s) => stages[s].state === "failed" || stages[s].state === "rejected") ??
+    debateStages.find((s) => stages[s].state !== "verified")
   );
 }
 
@@ -493,7 +493,7 @@ function debateAccess(req: express.Request): {
         canRunFromBrowser: false,
         mode: "public_free",
         publicState: cfg.code === "disabled" ? "disabled" : "unavailable",
-        reason: cfg.reason,
+        reason: "AI debate is unavailable. You can still compare the filing evidence.",
       };
     }
     return {
@@ -708,6 +708,7 @@ app.get("/api/investigations/:ticker/versions/:runId/debate", async (req, res) =
 // Private paid requests share the limits, never the public cache identity.
 const debateRateLimiter = rateLimiter(10, 60_000);
 app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter, async (req, res) => {
+  const requestStarted = performance.now();
   const loopbackMode = isLoopbackPreview(req);
   const authHeader = req.headers.authorization;
   const rawApiKeyHeader = req.headers["x-api-key"];
@@ -776,7 +777,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
       res.status(503).json({
         code: cfgResult.code === "free_only_required" ? "free_only_required" : "disabled",
         status: "unavailable",
-        error: cfgResult.reason,
+        error: "AI debate is unavailable. You can still compare the filing evidence.",
         aiStatus: debateAccess(req),
       });
       return;
@@ -804,7 +805,11 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
         return;
       }
       const stageLimits = buildStageLimitsFromConfig(cfg);
-      const deadline = performance.now() + cfg.perRunTimeoutMs;
+      const deadline = requestStarted + cfg.perRunTimeoutMs;
+      if (performance.now() >= deadline) {
+        res.status(504).json({code: "timeout", status: "unavailable", error: "The debate timed out before it could start."});
+        return;
+      }
       const nowMs = Date.now();
 
       const admission = await repo.acquirePublicDebateAdmission({
@@ -903,14 +908,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
 
       // Admitted with fenced lease. Enforce strict pinned routes and <= 1 dispatch per slot.
       const dispatchedStages = new Set<string>();
-      const pinnedRoutes = {
-        bull: { provider: cfg.routes.bull.provider, model: cfg.routes.bull.model },
-        bear: { provider: cfg.routes.bear.provider, model: cfg.routes.bear.model },
-        judge: { provider: cfg.routes.judge.provider, model: cfg.routes.judge.model },
-      };
-      const pinnedBearFallback = cfg.routes.bearFallback
-        ? { provider: cfg.routes.bearFallback.provider, model: cfg.routes.bearFallback.model }
-        : undefined;
+      const { routes: pinnedRoutes } = cfg;
       let result;
       try {
         result = await generateStructuredAIDebate(report, {
@@ -918,32 +916,17 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           deadline,
           pinnedRoutes,
           privateGrant,
-          ...(pinnedBearFallback
-            ? { bearFallbackRoute: pinnedBearFallback, bearFallbackBudget: cfg.stageBudgets.bearFallback }
-            : {}),
           stageBudgets: cfg.stageBudgets,
           dispatchGuard: (route, role, estimatedTokens, detail) => {
             if (role !== "bull" && role !== "bear" && role !== "judge") return false;
-            if (paid ? privateMode() !== paid || !canAccessPrivateDebate(req, paid) : !freeOnly()) return false;
+            if (paid && !canAccessPrivateDebate(req, paid)) return false;
+            if (!paid && process.env.PUBLIC_FREE_AI_DEBATE?.trim() !== "true") return false;
+            const current = paid ? parsePrivateAIConfig(paid) : parsePublicAIConfig();
+            if (!current.ok || JSON.stringify(current.config) !== JSON.stringify(cfg)) return false;
             if (performance.now() >= deadline || Date.now() >= admission.expiresAt) return false;
-            let slot: string = role;
-            let stageBudget = cfg.stageBudgets[role];
-            const expected = pinnedRoutes[role];
-            if (role === "bear" && (route.provider !== expected.provider || route.model !== expected.model)) {
-              if (
-                !pinnedBearFallback ||
-                !cfg.stageBudgets.bearFallback ||
-                !dispatchedStages.has("bear") ||
-                route.provider !== pinnedBearFallback.provider ||
-                route.model !== pinnedBearFallback.model
-              ) {
-                return false;
-              }
-              slot = "bear_fallback";
-              stageBudget = cfg.stageBudgets.bearFallback;
-            } else if (route.provider !== expected.provider || route.model !== expected.model) {
-              return false;
-            }
+            const slot = dispatchedStages.has(role) ? backupSlot(role) : role;
+            const expected = pinnedRoutes[slot], stageBudget = cfg.stageBudgets[slot];
+            if (!expected || !stageBudget || expected.provider !== route.provider || expected.model !== route.model) return false;
             if (estimatedTokens > stageBudget.estimatedTokens) return false;
             if (detail && (detail.promptBytes > stageBudget.maxPromptBytes || detail.maxOutputTokens > stageBudget.maxOutputTokens)) {
               return false;
@@ -1004,8 +987,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           });
           return;
         }
-        const bearStats = result.stages.bear.stats;
-        const bearFallbackUsed = Boolean(bearStats?.fallbackUsed);
+
         const commit = await repo.completePublicDebateLease({
           cacheKey,
           company: report.company,
@@ -1015,32 +997,14 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           generation: admission.generation,
           nowMs: Date.now(),
           responseJson: sanitized,
-          stageActualTokens: [
-            {
-              modelKey: `${pinnedRoutes.bull.provider}/${pinnedRoutes.bull.model}`,
-              providerKey: `provider:${pinnedRoutes.bull.provider}`,
-              actualTokens: result.stages.bull.stats?.totalTokens,
-            },
-            {
-              modelKey: `${pinnedRoutes.bear.provider}/${pinnedRoutes.bear.model}`,
-              providerKey: `provider:${pinnedRoutes.bear.provider}`,
-              actualTokens: bearFallbackUsed ? undefined : bearStats?.totalTokens,
-            },
-            ...(pinnedBearFallback
-              ? [
-                  {
-                    modelKey: `${pinnedBearFallback.provider}/${pinnedBearFallback.model}`,
-                    providerKey: `provider:${pinnedBearFallback.provider}`,
-                    actualTokens: bearFallbackUsed ? bearStats?.totalTokens : undefined,
-                  },
-                ]
-              : []),
-            {
-              modelKey: `${pinnedRoutes.judge.provider}/${pinnedRoutes.judge.model}`,
-              providerKey: `provider:${pinnedRoutes.judge.provider}`,
-              actualTokens: result.stages.judge.stats?.totalTokens,
-            },
-          ],
+          stageActualTokens: reservationSlots(cfg).map(({stage, route, backup}) => {
+            const stats = result.stages[stage].stats;
+            return {
+              modelKey: `${route.provider}/${route.model}`,
+              providerKey: `provider:${route.provider}`,
+              actualTokens: Boolean(stats?.fallbackUsed) === backup ? stats?.totalTokens : undefined,
+            };
+          }),
         });
         if (!commit.committed) {
           res.status(503).json({
@@ -1051,19 +1015,9 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           });
           return;
         }
-        if (bearFallbackUsed) {
-          req.log.info({
-            event: "public_ai_bear_fallback_used",
-            ...(bearStats?.provider ? { provider: bearStats.provider } : {}),
-            ...(bearStats?.requestedModel ? { requestedModel: bearStats.requestedModel } : {}),
-            ...(bearStats?.actualModel ? { actualModel: bearStats.actualModel } : {}),
-            ...(bearStats?.fallbackReason ? { fallbackReason: bearStats.fallbackReason } : {}),
-            ...(bearStats?.primaryProvider ? { primaryProvider: bearStats.primaryProvider } : {}),
-            ...(bearStats?.primaryRequestedModel ? { primaryRequestedModel: bearStats.primaryRequestedModel } : {}),
-            ...(bearStats?.primaryStatus !== undefined ? { primaryStatus: bearStats.primaryStatus } : {}),
-            ...(bearStats?.primaryError ? { primaryError: bearStats.primaryError } : {}),
-            ...(bearStats?.primaryCauseCode ? { primaryCauseCode: bearStats.primaryCauseCode } : {}),
-          });
+        for (const stage of debateStages) {
+          const stats = result.stages[stage].stats;
+          if (stats?.fallbackUsed) req.log.info({event: `public_ai_${stage}_fallback_used`, stage, ...stats});
         }
         const stateAfter = await repo.getPublicAIState(cacheKey).catch(() => null);
         const remainingAfter = stateAfter ? Math.max(0, cfg.globalDailyRuns - stateAfter.globalDailyUsed) : 0;

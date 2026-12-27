@@ -96,7 +96,7 @@ export function privateMode(): PrivateMode | undefined {
       !off("PUBLIC_FREE_AI_DEBATE") || !off("LOCAL_FREE_AI") || !off("LLM_OFFLINE") ||
       env("VERCEL") || env("VERCEL_ENV") || env("VERCEL_URL") || env("VERCEL_TARGET_ENV") ||
       primary === "ollama" || !primary ||
-      env("LLM_BEAR_FALLBACK_PROVIDER") || env("LLM_BEAR_FALLBACK_MODEL") ||
+      debateStages.some(stage => backupPin(stage).some(Boolean)) ||
       env("LLM_FALLBACK_PROVIDERS") || env("LLM_REVIEW_FALLBACK_PROVIDERS")) return;
   if (process.env.LOCAL_PAID_AI === "true" && process.env.HOST === "127.0.0.1" &&
       off("ENABLE_MODEL_DEBATES") && !env("API_SECRET_KEY") && !env("TRUSTED_PROXIES")) return "paid_local";
@@ -160,6 +160,7 @@ export interface DispatchOptions {
   privateGrant?: PrivateGrant;
   /** Exact single route to dispatch; disables all fallback chains. */
   pinnedRoute?: Route;
+  backup?: boolean;
   /** Optional hard cap on output tokens for this call. */
   maxTokensCap?: number;
   /** Optional hard cap on full system+user+framing byte budget before dispatch. */
@@ -226,9 +227,26 @@ function independentReview(){
 function isPublicProvider(p:Provider):p is PublicProvider {
   return p==="gemini" || p==="groq" || p==="openrouter";
 }
-export function publicSingleRoute(role:"bull"|"bear"|"judge"):PinnedPublicRoute|null {
+export const debateStages = ["bull", "bear", "judge"] as const;
+export type Stage = typeof debateStages[number];
+export type BackupSlot = `${Stage}Fallback`;
+export type DebateSlots<T> = Record<Stage, T> & Partial<Record<BackupSlot, T>>;
+
+export function backupSlot(stage: Stage): BackupSlot {
+  return `${stage}Fallback`;
+}
+
+function backupPin(stage: Stage) {
+  const prefix = "LLM_" + stage.toUpperCase() + "_FALLBACK_";
+  return [env(prefix + "PROVIDER"), env(prefix + "MODEL")];
+}
+
+export function publicSingleRoute(role: Stage): PinnedPublicRoute | null {
+  return publicPin(routes(role)[0]);
+}
+
+function publicPin(first?: Route): PinnedPublicRoute | null {
   if(!freeOnly()) return null;
-  const first=routes(role)[0];
   if(!first) return null;
   if(!isPublicProvider(first.provider)) return null;
   if(first.provider==="openrouter" && (first.model==="openrouter/free" || !first.model.endsWith(":free"))) return null;
@@ -240,10 +258,18 @@ export function publicSingleRoute(role:"bull"|"bear"|"judge"):PinnedPublicRoute|
   if(!provLimits || provLimits.rpm<=0 || provLimits.rpd<=0 || provLimits.tpm<=0) return null;
   return {provider:first.provider,model:first.model,limits,providerLimits:provLimits};
 }
-// This opt-in authorizes only the pinned public plan. Bear reuses Bull's free route.
-export function exactBearFailover(bull: string, bear: string, backup: string, judge: string) {
-  return bull === "gemini/gemini-3.1-flash-lite" && backup === bull &&
-    bear === "openrouter/prime-intellect/intellect-4:free" && judge === "groq/openai/gpt-oss-20b";
+// Pure policy shared by live planning, dispatch and disabled-mode cache reads.
+// Both Judge choices must be safe before any advocate is called.
+export function validPublicPins(plan: DebateSlots<{ provider: string; model: string }>) {
+  for (const stage of debateStages) {
+    const primary = plan[stage], backup = plan[backupSlot(stage)];
+    if (!modelLimits(primary.provider, primary.model)) return false;
+    if (backup && (!modelLimits(backup.provider, backup.model) ||
+        backup.provider === primary.provider || identity(backup.model) === identity(primary.model))) return false;
+  }
+  const advocates = [plan.bull, plan.bullFallback, plan.bear, plan.bearFallback];
+  return [plan.judge, plan.judgeFallback].every(judge =>
+    !judge || !advocates.some(author => author && identity(author.model) === identity(judge.model)));
 }
 
 export function matchesReportedModel(provider: string, model: string, actual?: string) {
@@ -253,34 +279,28 @@ export function matchesReportedModel(provider: string, model: string, actual?: s
 }
 
 export function publicDebatePlan():
-  | {ok:true;bull:PinnedPublicRoute;bear:PinnedPublicRoute;bearFallback?:PinnedPublicRoute;judge:PinnedPublicRoute}
-  | {ok:false;reason:string} {
-  if(!freeOnly()) return {ok:false,reason:"Free-only routing is required."};
-  const bull=publicSingleRoute("bull");
-  const bear=publicSingleRoute("bear");
-  const judge=publicSingleRoute("judge");
-  if(!bull || !bear || !judge){
-    return {ok:false,reason:"Public debate requires a confirmed free-tier allowlisted model with known limits for Bull, Bear, and Judge."};
+  | ({ ok: true } & DebateSlots<PinnedPublicRoute>)
+  | { ok: false; reason: string } {
+  if (!freeOnly()) return {ok:false, reason:"Free-only routing is required."};
+  const bull = publicSingleRoute("bull"), bear = publicSingleRoute("bear"), judge = publicSingleRoute("judge");
+  if (!bull || !bear || !judge) {
+    return {ok:false, reason:"Bull, Bear and Judge each need an approved free model."};
   }
-  if(judge.model==="openrouter/free"){
-    return {ok:false,reason:"Public debate requires an exact pinned Judge model (no auto-routing)."};
-  }
-  const bullId=identity(bull.model);
-  const bearId=identity(bear.model);
-  const judgeId=identity(judge.model);
-  if(!bullId || !bearId || !judgeId || judgeId===bullId || judgeId===bearId){
-    return {ok:false,reason:"Public debate requires a distinct Judge model separate from Bull and Bear."};
-  }
-  const pin = (role: string) => [env(`LLM_${role}_PROVIDER`), env(`LLM_${role}_MODEL`)].join("/");
-  const backup = pin("BEAR_FALLBACK");
-  if (backup !== "/") {
-    if (env("LLM_FREE_ONLY") !== "true" || !exactBearFailover(pin("BULL"), pin("BEAR"), backup, pin("JUDGE")) ||
-        env("LLM_BEAR_FALLBACK_PROVIDER") !== bull.provider || env("LLM_BEAR_FALLBACK_MODEL") !== bull.model) {
-      return {ok:false,reason:"Bear failover requires explicit free-only Gemini, OpenRouter and Groq pins with Gemini Bull as backup."};
+  const plan: DebateSlots<PinnedPublicRoute> = { bull, bear, judge };
+  for (const stage of debateStages) {
+    const [provider, model] = backupPin(stage);
+    if (!provider && !model) continue;
+    const backup = isProvider(provider) && model && publicPin({ provider, model });
+    if (!backup || env("LLM_FREE_ONLY") !== "true" || debateStages.some(role =>
+        !env("LLM_" + role.toUpperCase() + "_PROVIDER") || !env("LLM_" + role.toUpperCase() + "_MODEL"))) {
+      return {ok:false, reason:"Backups require explicit free models for all stages."};
     }
-    return {ok:true,bull,bear,bearFallback:bull,judge};
+    plan[backupSlot(stage)] = backup;
   }
-  return {ok:true,bull,bear,judge};
+  if (!validPublicPins(plan)) {
+    return {ok:false, reason:"Each backup needs a different provider. Both Judge models must be distinct from both advocates."};
+  }
+  return {ok:true, ...plan};
 }
 export function aiReady(){
   const primary=routePlan("analysis").find(r=>r.eligible);
@@ -288,6 +308,7 @@ export function aiReady(){
     (r.model!=="openrouter/free" && identity(r.model)!==identity(primary.model))));
 }
 export function debateReady(){
+  if (env("PUBLIC_FREE_AI_DEBATE") === "true") return publicDebatePlan().ok;
   if(!freeOnly()) return false;
   const bull=routePlan("bull").filter(r=>r.eligible);
   const bear=routePlan("bear").filter(r=>r.eligible);
@@ -301,6 +322,7 @@ export function debateReady(){
 export type NetworkCause =
   | "timeout"
   | "abort"
+  | "rate_limited"
   | "pre_dispatch_error"
   | "redirect_blocked"
   | "dns_error"
@@ -428,6 +450,14 @@ function allowedDispatch(provider: Provider, model: string, role: Role, options?
     const expected = privateDebatePlan(options.privateGrant.mode)?.[role];
     return expected?.provider === provider && expected.model === model;
   }
+  if (env("PUBLIC_FREE_AI_DEBATE") === "true" && (role === "bull" || role === "bear" || role === "judge")) {
+    const plan = publicDebatePlan();
+    if (!pin || !plan.ok) return false;
+    const expected = options?.backup ? plan[backupSlot(role)] : plan[role];
+    if (debateStages.some(stage => plan[backupSlot(stage)]) &&
+        (!options?.dispatchGuard || !options.maxPromptBytes || !options.maxTokensCap)) return false;
+    return expected?.provider === provider && expected.model === model;
+  }
   return freeOnly() && eligible(provider, model) && (!pin || confirmedFreeModel(provider, model));
 }
 
@@ -503,7 +533,7 @@ async function attempt<T>(
     }
     const reservation=metered?quota.reserve(provider+"/"+model,estimatedTotal):undefined;
     if(metered && !reservation){
-      stats.causeCode="pre_dispatch_error";
+      stats.causeCode="rate_limited";
       return {data:null,stats,error:"quota"};
     }
     if (!allowedDispatch(provider, model, role, dispatchOptions)) return {data:null,stats,error:"disabled"};
@@ -529,7 +559,7 @@ async function attempt<T>(
     stats.status = response.status;
     if (response.status===429) reservation?.throttle(response.headers.get("retry-after"));
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      void response.body?.cancel().catch(() => {});
       return {data:null,stats,error:response.status === 429 ? "quota" :
         [401,403].includes(response.status) ? "auth" : "http"};
     }
@@ -611,6 +641,8 @@ export async function routedJSON<T=unknown>(
 ):Promise<LLMCallResult<T>> {
   const start=performance.now();
   const pin = dispatchOptions?.pinnedRoute;
+  if (env("PUBLIC_FREE_AI_DEBATE") === "true" && (role === "bull" || role === "bear" || role === "judge") &&
+      (!pin || overrideModel !== undefined)) return {data:null,error:"disabled",stats:{role,latencyMs:0}};
   const plan = pin
     ? (allowedDispatch(pin.provider, pin.model, role, dispatchOptions) ? [pin] : [])
     : freeOnly() && !dispatchOptions?.privateGrant ? routes(role,overrideModel).filter(r=>eligible(r.provider,r.model)) : [];

@@ -3,14 +3,13 @@ import { z } from "zod";
 import { DebateResponseSchema, type DebateResponse } from "../../../shared/debate.js";
 import type { Investigation } from "../../types/index.js";
 import { FORMULA_VERSION, SOURCE_VERSION } from "../db/publication.js";
-import { classifyTransientBearFallback, STAGE_MAX_PROMPT_BYTES, verifyCanonicalDebateResponse, type DebateStageBudget } from "./debate-pipeline.js";
-import { modelLimits } from "./free-quota.js";
-import { exactBearFailover, matchesReportedModel, freeOnly, modelIdentity, publicDebatePlan, privateDebatePlan, type PrivateMode, type MeteredRoute } from "./provider.js";
+import { classifyTransientFallback, MIN_BACKUP_SLOT_MS, STAGE_MAX_PROMPT_BYTES, verifyCanonicalDebateResponse, type DebateStageBudget } from "./debate-pipeline.js";
+import { backupSlot, debateStages, validPublicPins, type DebateSlots, matchesReportedModel, freeOnly, publicDebatePlan, privateDebatePlan, type PrivateMode, type MeteredRoute } from "./provider.js";
 
 const PRIVATE_POLICY_VERSION = "private-paid-pinned-v1";
-export const PUBLIC_CACHE_SCHEMA_VERSION = "public-debate-cache-v1";
-export const PUBLIC_DEBATE_PROMPT_VERSION = "opaque-id-3stage-v2";
-export const PUBLIC_DEBATE_POLICY_VERSION = "public-free-strict-v2";
+export const PUBLIC_CACHE_SCHEMA_VERSION = "public-debate-cache-v2";
+export const PUBLIC_DEBATE_PROMPT_VERSION = "opaque-id-3stage-v3";
+export const PUBLIC_DEBATE_POLICY_VERSION = "public-free-strict-v3";
 export const MIN_CLIENT_SALT_LENGTH = 16;
 
 export interface StageBudget extends DebateStageBudget {
@@ -39,19 +38,9 @@ export interface PublicAIConfig {
   perRunTimeoutMs: number;
   maxTokensPerStage: number;
   estimatedTokensPerStage: number;
-  stageBudgets: {
-    bull: StageBudget;
-    bear: StageBudget;
-    bearFallback?: StageBudget;
-    judge: StageBudget;
-  };
+  stageBudgets: DebateSlots<StageBudget>;
   leaseMs: number;
-  routes: {
-    bull: MeteredRoute;
-    bear: MeteredRoute;
-    bearFallback?: MeteredRoute;
-    judge: MeteredRoute;
-  };
+  routes: DebateSlots<MeteredRoute>;
 }
 
 export type PublicAIConfigResult =
@@ -82,8 +71,7 @@ function parseBoundedInt(
  * - Default OFF unless PUBLIC_FREE_AI_DEBATE === "true".
  * - Fails closed on any invalid/out-of-range numeric bound.
  * - Requires a valid free policy with no private paid opt-ins.
- * - Requires exactly ONE confirmed free-tier model with finite known limits per stage
- *   (no unbounded OpenRouter :free, no fallback chains) and a distinct Judge model.
+ * - Requires bounded, allowlisted routes and independent Judge pins.
  */
 export function parsePublicAIConfig(env: NodeJS.ProcessEnv = process.env): PublicAIConfigResult {
   if (env.PUBLIC_FREE_AI_DEBATE?.trim() !== "true") {
@@ -99,7 +87,8 @@ export function parsePublicAIConfig(env: NodeJS.ProcessEnv = process.env): Publi
 
   const plan = publicDebatePlan();
   if (!plan.ok) return { ok: false, code: "routes_unavailable", reason: plan.reason };
-  return boundedConfig(env, plan);
+  const {ok, ...routes} = plan;
+  return boundedConfig(env, routes);
 }
 
 export function parsePrivateAIConfig(mode: PrivateMode): PublicAIConfigResult {
@@ -111,6 +100,10 @@ export function parsePrivateAIConfig(mode: PrivateMode): PublicAIConfigResult {
 // Both policies reserve the same durable counters. Switching policy or model
 // must not reset the operator's global daily or concurrency ceiling.
 function boundedConfig(env: NodeJS.ProcessEnv, plan: PublicAIConfig["routes"]): PublicAIConfigResult {
+  const attempt = env.LLM_ATTEMPT_TIMEOUT_MS?.trim();
+  if (attempt && (!/^\d+$/.test(attempt) || !Number.isSafeInteger(Number(attempt)) || Number(attempt) < 1)) {
+    return { ok: false, code: "invalid_config", reason: "LLM_ATTEMPT_TIMEOUT_MS must be a positive integer." };
+  }
   const globalDaily = parseBoundedInt(env.PUBLIC_AI_GLOBAL_DAILY_RUNS, 20, 1, 100, "PUBLIC_AI_GLOBAL_DAILY_RUNS");
   if (!globalDaily.ok) return { ok: false, code: "invalid_config", reason: globalDaily.reason };
 
@@ -154,10 +147,17 @@ function boundedConfig(env: NodeJS.ProcessEnv, plan: PublicAIConfig["routes"]): 
     perClientDailyRuns = clientCap.value;
   }
 
-  if (plan.bearFallback && globalDaily.value > 20) {
-    return { ok: false, code: "invalid_config", reason: "Bear failover supports at most 20 public runs per day." };
+  const hasBackups = debateStages.some(stage => plan[backupSlot(stage)]);
+  const legacyBearPlan = !plan.bullFallback && !plan.judgeFallback &&
+    plan.bull.provider === "gemini" && plan.bull.model === "gemini-3.1-flash-lite" &&
+    plan.bear.provider === "openrouter" && plan.bear.model === "prime-intellect/intellect-4:free" &&
+    plan.bearFallback?.provider === plan.bull.provider && plan.bearFallback.model === plan.bull.model &&
+    plan.judge.provider === "groq" && plan.judge.model === "openai/gpt-oss-20b";
+  if (hasBackups && globalDaily.value > 20) {
+    return { ok: false, code: "invalid_config", reason: "Free backups support at most 20 public runs per day." };
   }
-  const perModelDailyDefault = plan.bearFallback ? globalDaily.value * 2 : 20;
+  // Preserve the existing four-pin default only. Adding new backups never raises a cap.
+  const perModelDailyDefault = legacyBearPlan ? globalDaily.value * 2 : 20;
   const perModelDaily = parseBoundedInt(
     env.PUBLIC_AI_PER_MODEL_DAILY_REQUESTS,
     perModelDailyDefault,
@@ -179,19 +179,22 @@ function boundedConfig(env: NodeJS.ProcessEnv, plan: PublicAIConfig["routes"]): 
   const stageBudgets: PublicAIConfig["stageBudgets"] = {
     bull: buildBudget("bull"),
     bear: buildBudget("bear"),
-    ...(plan.bearFallback ? { bearFallback: buildBudget("bear") } : {}),
     judge: buildBudget("judge"),
   };
-
-  // Validate per-stage and combined (shared model/provider) upper-bound request & token budgets.
-  const entries: Array<{ route: MeteredRoute; budget: StageBudget }> = [
-    { route: plan.bull, budget: stageBudgets.bull },
-    { route: plan.bear, budget: stageBudgets.bear },
-    ...(plan.bearFallback && stageBudgets.bearFallback
-      ? [{ route: plan.bearFallback, budget: stageBudgets.bearFallback }]
-      : []),
-    { route: plan.judge, budget: stageBudgets.judge },
-  ];
+  for (const stage of debateStages) {
+    const key = backupSlot(stage);
+    if (plan[key]) stageBudgets[key] = buildBudget(stage);
+  }
+  const entries = reservationSlots({ routes: plan, stageBudgets });
+  const minFullPlanTimeoutMs = entries.length * MIN_BACKUP_SLOT_MS;
+  if (hasBackups && !legacyBearPlan && timeoutMs.value < minFullPlanTimeoutMs) {
+    return {
+      ok: false,
+      code: "invalid_config",
+      reason: `PUBLIC_AI_PER_RUN_TIMEOUT_MS must be at least ${minFullPlanTimeoutMs} ms for ${entries.length} configured debate slots (recommend 90000).`,
+    };
+  }
+  const dailyRuns = hasBackups && !legacyBearPlan ? globalDaily.value : 1;
   const modelTotals = new Map<string, { reqs: number; tokens: number; route: MeteredRoute }>();
   const providerTotals = new Map<string, { reqs: number; tokens: number; route: MeteredRoute }>();
   for (const { route, budget } of entries) {
@@ -210,14 +213,14 @@ function boundedConfig(env: NodeJS.ProcessEnv, plan: PublicAIConfig["routes"]): 
   for (const { reqs, tokens, route } of modelTotals.values()) {
     const effectiveDaily = Math.min(perModelDaily.value, route.limits.rpd);
     const effectiveMinute = Math.min(perModelMinute.value, route.limits.rpm);
-    if (reqs > effectiveDaily || reqs > effectiveMinute) {
+    if (reqs * dailyRuns > effectiveDaily || reqs > effectiveMinute) {
       return {
         ok: false,
         code: "invalid_config",
-        reason: `Configured request budget (${reqs}) exceeds limit for ${route.provider}/${route.model}.`,
+        reason: `Daily or minute request limit is too low for ${route.provider}/${route.model}.`,
       };
     }
-    if (tokens > route.limits.tpm || (route.limits.tpd !== undefined && tokens > route.limits.tpd)) {
+    if (tokens > route.limits.tpm || (route.limits.tpd !== undefined && tokens * dailyRuns > route.limits.tpd)) {
       return {
         ok: false,
         code: "invalid_config",
@@ -226,14 +229,14 @@ function boundedConfig(env: NodeJS.ProcessEnv, plan: PublicAIConfig["routes"]): 
     }
   }
   for (const { reqs, tokens, route } of providerTotals.values()) {
-    if (reqs > route.providerLimits.rpd || reqs > route.providerLimits.rpm) {
+    if (reqs * dailyRuns > route.providerLimits.rpd || reqs > route.providerLimits.rpm) {
       return {
         ok: false,
         code: "invalid_config",
-        reason: `Configured provider request budget (${reqs}) exceeds limit for ${route.provider}.`,
+        reason: `Daily or minute provider request limit is too low for ${route.provider}.`,
       };
     }
-    if (tokens > route.providerLimits.tpm || (route.providerLimits.tpd !== undefined && tokens > route.providerLimits.tpd)) {
+    if (tokens > route.providerLimits.tpm || (route.providerLimits.tpd !== undefined && tokens * dailyRuns > route.providerLimits.tpd)) {
       return {
         ok: false,
         code: "invalid_config",
@@ -242,18 +245,8 @@ function boundedConfig(env: NodeJS.ProcessEnv, plan: PublicAIConfig["routes"]): 
     }
   }
 
-  const estimatedTokensPerStage = Math.max(
-    stageBudgets.bull.estimatedTokens,
-    stageBudgets.bear.estimatedTokens,
-    stageBudgets.bearFallback?.estimatedTokens ?? 0,
-    stageBudgets.judge.estimatedTokens,
-  );
-  const maxTokensPerStage = Math.max(
-    stageBudgets.bull.maxOutputTokens,
-    stageBudgets.bear.maxOutputTokens,
-    stageBudgets.bearFallback?.maxOutputTokens ?? 0,
-    stageBudgets.judge.maxOutputTokens,
-  );
+  const estimatedTokensPerStage = Math.max(...entries.map(({ budget }) => budget.estimatedTokens));
+  const maxTokensPerStage = Math.max(...entries.map(({ budget }) => budget.maxOutputTokens));
 
   // The validated 5–90s run always has another 15s for fenced persistence.
   const leaseMs = timeoutMs.value + 15_000;
@@ -272,12 +265,7 @@ function boundedConfig(env: NodeJS.ProcessEnv, plan: PublicAIConfig["routes"]): 
       estimatedTokensPerStage,
       stageBudgets,
       leaseMs,
-      routes: {
-        bull: plan.bull,
-        bear: plan.bear,
-        ...(plan.bearFallback ? { bearFallback: plan.bearFallback } : {}),
-        judge: plan.judge,
-      },
+      routes: plan,
     },
   };
 }
@@ -293,19 +281,16 @@ export interface DebateCacheFingerprint {
   sourceVersion: string;
   bullRoute: string;
   bearRoute: string;
+  bullFallbackRoute?: string;
   bearFallbackRoute?: string;
+  judgeFallbackRoute?: string;
   judgeRoute: string;
 }
 
 export function buildDebateFingerprint(
   company: string,
   runId: string,
-  routes: {
-    bull: { provider: string; model: string };
-    bear: { provider: string; model: string };
-    bearFallback?: { provider: string; model: string };
-    judge: { provider: string; model: string };
-  },
+  routes: DebateSlots<{ provider: string; model: string }>,
   formulaVersion = FORMULA_VERSION,
   sourceVersion = SOURCE_VERSION,
   privateMode?: PrivateMode,
@@ -321,9 +306,10 @@ export function buildDebateFingerprint(
     sourceVersion,
     bullRoute: `${routes.bull.provider}/${routes.bull.model}`,
     bearRoute: `${routes.bear.provider}/${routes.bear.model}`,
-    ...(routes.bearFallback
-      ? { bearFallbackRoute: `${routes.bearFallback.provider}/${routes.bearFallback.model}` }
-      : {}),
+    ...Object.fromEntries(debateStages.flatMap(stage => {
+      const backup = routes[backupSlot(stage)];
+      return backup ? [[stage + "FallbackRoute", backup.provider + "/" + backup.model]] : [];
+    })),
     judgeRoute: `${routes.judge.provider}/${routes.judge.model}`,
   };
 }
@@ -342,9 +328,8 @@ export function computePublicDebateCacheKey(fingerprint: DebateCacheFingerprint)
     fingerprint.bearRoute,
     fingerprint.judgeRoute,
   ];
-  if (fingerprint.bearFallbackRoute !== undefined) {
-    canonical.push(fingerprint.bearFallbackRoute);
-  }
+  // Fixed positions distinguish the same backup assigned to different stages.
+  for (const stage of debateStages) canonical.push(fingerprint[`${stage}FallbackRoute`] ?? "");
   return createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex");
 }
 
@@ -371,6 +356,8 @@ export const DebateCacheFingerprintSchema = z.object({
   sourceVersion: z.string().min(1),
   bullRoute: z.string().regex(ROUTE_ID_PATTERN),
   bearRoute: z.string().regex(ROUTE_ID_PATTERN),
+  bullFallbackRoute: z.string().regex(ROUTE_ID_PATTERN).optional(),
+  judgeFallbackRoute: z.string().regex(ROUTE_ID_PATTERN).optional(),
   bearFallbackRoute: z.string().regex(ROUTE_ID_PATTERN).optional(),
   judgeRoute: z.string().regex(ROUTE_ID_PATTERN),
 }).strict();
@@ -381,40 +368,24 @@ function splitRouteId(route: string): { provider: string; model: string } | null
   return { provider: route.slice(0, slash), model: route.slice(slash + 1) };
 }
 
-function isAllowlistedPublicRouteId(route: string): boolean {
-  const parts = splitRouteId(route);
-  if (!parts) return false;
-  if (parts.provider !== "gemini" && parts.provider !== "groq" && parts.provider !== "openrouter") {
-    return false;
-  }
-  if (parts.provider === "openrouter" && (parts.model === "openrouter/free" || !parts.model.endsWith(":free"))) {
-    return false;
-  }
-  return Boolean(modelLimits(parts.provider, parts.model));
-}
-
 const PrivateFingerprintSchema = DebateCacheFingerprintSchema.extend({
   routeMode: z.enum(["paid_local", "paid_authenticated"]),
+  bullFallbackRoute: z.never().optional(),
   bearFallbackRoute: z.never().optional(),
+  judgeFallbackRoute: z.never().optional(),
 });
 
 export interface VerifyCachedDebateContext {
   privateMode?: PrivateMode;
   fingerprintJson?: string | null;
   cacheKey?: string | null;
-  expectedRoutes?: {
-    bull: { provider: string; model: string };
-    bear: { provider: string; model: string };
-    bearFallback?: { provider: string; model: string };
-    judge: { provider: string; model: string };
-  };
+  expectedRoutes?: DebateSlots<{ provider: string; model: string }>;
 }
 
 /**
  * Validates that a persisted cache fingerprint matches the current schema,
  * prompt, policy, formula, and source versions, binds to the exact company/runId,
- * enforces a distinct Judge route (including against Bear fallback), validates
- * any Bear fallback against the static free allowlist, and matches its stored SHA-256 cache key.
+ * checks all possible Judge and advocate combinations against the static policy, and matches its stored SHA-256 cache key.
  */
 export function verifyDebateFingerprint(
   fingerprintJson: string | null | undefined,
@@ -441,18 +412,6 @@ export function verifyDebateFingerprint(
   if (!checked.success) return null;
   const fp = checked.data;
 
-  const bullParts = splitRouteId(fp.bullRoute);
-  const bearParts = splitRouteId(fp.bearRoute);
-  const judgeParts = splitRouteId(fp.judgeRoute);
-  const fallbackParts = fp.bearFallbackRoute ? splitRouteId(fp.bearFallbackRoute) : null;
-  if (!bullParts || !bearParts || !judgeParts || (fp.bearFallbackRoute && !fallbackParts)) {
-    return null;
-  }
-  const bullId = modelIdentity(bullParts.model);
-  const bearId = modelIdentity(bearParts.model);
-  const judgeId = modelIdentity(judgeParts.model);
-  const fallbackId = fallbackParts ? modelIdentity(fallbackParts.model) : undefined;
-
   if (
     fp.schemaVersion !== PUBLIC_CACHE_SCHEMA_VERSION ||
     fp.promptVersion !== PUBLIC_DEBATE_PROMPT_VERSION ||
@@ -461,44 +420,24 @@ export function verifyDebateFingerprint(
     fp.formulaVersion !== FORMULA_VERSION ||
     fp.sourceVersion !== SOURCE_VERSION ||
     fp.company !== report.company.toUpperCase() ||
-    fp.runId !== report.runId ||
-    (!mode && ![fp.bullRoute, fp.bearRoute, fp.judgeRoute].every(isAllowlistedPublicRouteId)) ||
-    !bullId || !bearId || !judgeId ||
-    fp.bullRoute === fp.judgeRoute ||
-    fp.bearRoute === fp.judgeRoute ||
-    bullId === judgeId ||
-    bearId === judgeId
-  ) {
-    return null;
-  }
+    fp.runId !== report.runId
+  ) return null;
 
-  if (fp.bearFallbackRoute !== undefined) {
-    if (
-      !exactBearFailover(fp.bullRoute, fp.bearRoute, fp.bearFallbackRoute, fp.judgeRoute) ||
-      fp.bearFallbackRoute === fp.bearRoute ||
-      fp.bearFallbackRoute === fp.judgeRoute ||
-      !fallbackId ||
-      fallbackId === judgeId
-    ) {
-      return null;
+  const bull = splitRouteId(fp.bullRoute), bear = splitRouteId(fp.bearRoute), judge = splitRouteId(fp.judgeRoute);
+  if (!bull || !bear || !judge) return null;
+  const pins: DebateSlots<typeof bull> = { bull, bear, judge };
+  for (const stage of debateStages) {
+    const id = fp[`${stage}FallbackRoute`];
+    if (id) {
+      const backup = splitRouteId(id);
+      if (!backup) return null;
+      pins[backupSlot(stage)] = backup;
     }
   }
-
+  if (!mode && !validPublicPins(pins)) return null;
   if (options?.expectedRoutes) {
-    const bull = `${options.expectedRoutes.bull.provider}/${options.expectedRoutes.bull.model}`;
-    const bear = `${options.expectedRoutes.bear.provider}/${options.expectedRoutes.bear.model}`;
-    const bearFallback = options.expectedRoutes.bearFallback
-      ? `${options.expectedRoutes.bearFallback.provider}/${options.expectedRoutes.bearFallback.model}`
-      : undefined;
-    const judge = `${options.expectedRoutes.judge.provider}/${options.expectedRoutes.judge.model}`;
-    if (
-      fp.bullRoute !== bull ||
-      fp.bearRoute !== bear ||
-      fp.bearFallbackRoute !== bearFallback ||
-      fp.judgeRoute !== judge
-    ) {
-      return null;
-    }
+    const expected = buildDebateFingerprint(report.company, report.runId, options.expectedRoutes, undefined, undefined, mode);
+    if (computePublicDebateCacheKey(fp) !== computePublicDebateCacheKey(expected)) return null;
   }
 
   if (options?.cacheKey !== undefined && options?.cacheKey !== null) {
@@ -556,16 +495,19 @@ export function verifyCachedDebate(
     }
     if (!stats?.provider || stats.provider.includes("/") || !stats.requestedModel ||
         !matchesReportedModel(stats.provider, stats.requestedModel, stats.actualModel)) return null;
+    if ((stats.role !== undefined && stats.role !== stage) || stats.causeCode !== undefined ||
+        (stats.status !== undefined && (!Number.isInteger(stats.status) || stats.status < 200 || stats.status >= 300))) return null;
     let expected = verifiedFp[`${stage}Route`];
     if (stats.fallbackUsed) {
-      if (stage !== "bear" || !verifiedFp.bearFallbackRoute || stats.attempts !== 2 ||
+      const backup = verifiedFp[`${stage}FallbackRoute`];
+      if (!backup || stats.attempts !== 2 ||
           !stats.fallbackReason || !stats.primaryProvider || !stats.primaryRequestedModel ||
-          `${stats.primaryProvider}/${stats.primaryRequestedModel}` !== verifiedFp.bearRoute ||
-          classifyTransientBearFallback({
+          `${stats.primaryProvider}/${stats.primaryRequestedModel}` !== expected ||
+          classifyTransientFallback({
             error: stats.primaryError,
             stats: { status: stats.primaryStatus, causeCode: stats.primaryCauseCode },
           }) !== stats.fallbackReason) return null;
-      expected = verifiedFp.bearFallbackRoute;
+      expected = backup;
     } else if (stats.fallbackReason !== undefined || stats.primaryProvider !== undefined ||
                stats.primaryRequestedModel !== undefined || stats.primaryStatus !== undefined ||
                stats.primaryError !== undefined || stats.primaryCauseCode !== undefined ||
@@ -694,6 +636,17 @@ export interface PublicAIStore {
   failPublicDebateLease(req: LeaseFailureRequest): Promise<{ updated: boolean }>;
 }
 
+// Keep ledger and settlement order identical, including unused and failed slots.
+export function reservationSlots(config: Pick<PublicAIConfig, "routes" | "stageBudgets">) {
+  return debateStages.flatMap(stage => {
+    const slots = [{ stage, backup: false, route: config.routes[stage], budget: config.stageBudgets[stage] }];
+    const key = backupSlot(stage), route = config.routes[key], budget = config.stageBudgets[key];
+    if (route && !budget) throw new Error("Missing backup budget");
+    if (route && budget) slots.push({stage, backup: true, route, budget});
+    return slots;
+  });
+}
+
 /**
  * Shared validation helper used by both SQLite and Turso/libSQL admission logic
  * to ensure exact multi-stage reservation semantics (including when two stages share a model).
@@ -712,16 +665,7 @@ export function buildStageLimitsFromConfig(config: PublicAIConfig): PublicStageL
     providerDailyTokenCap: route.providerLimits.tpd ?? null,
     providerMinuteTokenCap: route.providerLimits.tpm,
   });
-  const limits: PublicStageLimit[] = [
-    toLimit(config.routes.bull, config.stageBudgets.bull),
-    toLimit(config.routes.bear, config.stageBudgets.bear),
-  ];
-  if (config.routes.bearFallback) {
-    if (!config.stageBudgets.bearFallback) throw new Error("Missing Bear fallback reservation budget.");
-    limits.push(toLimit(config.routes.bearFallback, config.stageBudgets.bearFallback));
-  }
-  limits.push(toLimit(config.routes.judge, config.stageBudgets.judge));
-  return limits;
+  return reservationSlots(config).map(({route, budget}) => toLimit(route, budget));
 }
 
 export function isPublicAIStore(repo: unknown): repo is PublicAIStore {

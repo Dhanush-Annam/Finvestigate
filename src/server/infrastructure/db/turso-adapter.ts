@@ -745,17 +745,18 @@ export class TursoAdapter implements InvestigationRepository, PublicAIStore {
         });
         const usedIds = new Set<string>();
         for (const s of req.stageActualTokens) {
-          if (typeof s.actualTokens !== "number" || !Number.isSafeInteger(s.actualTokens) || s.actualTokens <= 0) continue;
+          // Consume the matching row even when this reserved slot went unused.
+          const actual = Number.isSafeInteger(s.actualTokens) ? s.actualTokens! : 0;
           const match = modelRowsRes.rows.find(
             (r) => String(r.scope_key) === s.modelKey && !usedIds.has(String(r.entry_id)),
           );
           if (match) {
             const id = String(match.entry_id);
             usedIds.add(id);
-            if (s.actualTokens > Number(match.tokens)) {
+            if (actual > Number(match.tokens)) {
               await tx.execute({
                 sql: "UPDATE ai_budget_ledger SET tokens = ? WHERE entry_id = ?",
-                args: [s.actualTokens, id],
+                args: [actual, id],
               });
             }
           }
@@ -766,10 +767,10 @@ export class TursoAdapter implements InvestigationRepository, PublicAIStore {
             if (provMatch) {
               const id = String(provMatch.entry_id);
               usedIds.add(id);
-              if (s.actualTokens > Number(provMatch.tokens)) {
+              if (actual > Number(provMatch.tokens)) {
                 await tx.execute({
                   sql: "UPDATE ai_budget_ledger SET tokens = ? WHERE entry_id = ?",
-                  args: [s.actualTokens, id],
+                  args: [actual, id],
                 });
               }
             }

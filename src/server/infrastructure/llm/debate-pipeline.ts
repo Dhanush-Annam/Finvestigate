@@ -30,7 +30,10 @@ import {
   privateDebatePlan,
   modelIdentity,
   matchesReportedModel,
-  exactBearFailover,
+  backupSlot,
+  debateStages,
+  validPublicPins,
+  type DebateSlots,
   PROMPT_FRAMING_OVERHEAD_BYTES,
   recordVerification,
   routedJSON,
@@ -54,8 +57,29 @@ export const STAGE_MAX_PROMPT_BYTES: Record<DebateStageName, number> = {
   judge: 6_200,
 };
 
-export const MIN_BEAR_FALLBACK_REMAINING_MS = 3_000;
-export const MIN_JUDGE_RESERVE_MS = 3_000;
+export const MIN_BACKUP_SLOT_MS = 3_000;
+export const MAX_BACKED_ATTEMPT_MS = 30_000;
+export const TARGET_SLOT_RESERVE_MS = 8_000;
+
+/**
+ * Computes a bounded per-attempt timeout that lets early/healthy calls use up
+ * to `attemptCap` (max 30s when backups are enabled) while reserving meaningful
+ * time for every remaining candidate slot. Unused time from fast or healthy
+ * attempts flows forward automatically to later stages.
+ */
+export function computeAttemptBudgetMs(
+  remainingMs: number,
+  futureSlots: number,
+  attemptCap: number,
+): number {
+  const left = Math.max(0, Math.floor(remainingMs));
+  if (left <= 0) return 0;
+  const future = Math.max(0, Math.floor(futureSlots));
+  const totalSlots = future + 1;
+  const reservePerSlot = Math.min(TARGET_SLOT_RESERVE_MS, Math.floor(left / totalSlots));
+  const available = left - future * reservePerSlot;
+  return Math.max(0, Math.min(available, Math.floor(attemptCap)));
+}
 
 export interface DebateStageBudget {
   maxPromptBytes: number;
@@ -83,31 +107,30 @@ export interface DebateOptions {
   /** Callback for progress updates across stages. */
   onStageChange?: (stage: DebateStageName, message: string) => void;
   privateGrant?: DispatchOptions["privateGrant"];
-  /** Pin one route per reserved stage. */
-  pinnedRoutes?: Record<DebateStageName, Route>;
-  /** Optional single pinned backup route for Bear when primary Bear hits a transient error. */
-  bearFallbackRoute?: Route;
-  /** Optional bounded prompt/output budget for the Bear fallback route. */
-  bearFallbackBudget?: DebateStageBudget;
+  /** Exact primary and optional backup per stage, in admission order. */
+  pinnedRoutes?: DebateSlots<Route>;
   /** Optional hard output token cap per stage. */
   maxTokensCap?: number;
   /** Optional per-stage bounded prompt byte and output token limits. */
-  stageBudgets?: Record<DebateStageName, DebateStageBudget>;
+  stageBudgets?: DebateSlots<DebateStageBudget>;
   /** Optional pre-fetch dispatch guard invoked immediately before every outbound LLM request. */
   dispatchGuard?: DispatchOptions["dispatchGuard"];
 }
 
-export function classifyTransientBearFallback(result: {
+export function classifyTransientFallback(result: {
   error?: string;
   stats: Pick<LLMCallStats, "status" | "causeCode"> & { latencyMs?: number };
   data?: unknown;
 }): DebateFallbackReason | null {
   const { status, causeCode } = result.stats;
   if (causeCode && ["pre_dispatch_error", "redirect_blocked", "tls_error", "abort"].includes(causeCode)) return null;
-  if (result.error === "quota" && status === 429) return "quota_429";
-  if (result.error === "http" && status !== undefined && Number.isInteger(status) && status >= 500 && status <= 599) return "upstream_5xx";
-  if (status !== undefined && (status < 200 || status >= 300)) return null;
-  if (result.error === "network" || result.error === "timeout") return result.error;
+  if (result.data != null) return null;
+  if (causeCode === "rate_limited") return result.error === "quota" && status === undefined ? "rate_limited" : null;
+  if (result.error === "quota" && !causeCode && status === 429) return "quota_429";
+  if (result.error === "http" && !causeCode && status !== undefined && Number.isInteger(status) && status >= 500 && status <= 599) return "upstream_5xx";
+  if (status !== undefined && (!Number.isInteger(status) || status < 200 || status >= 300)) return null;
+  if (result.error === "timeout" && (!causeCode || causeCode === "timeout")) return "timeout";
+  if (result.error === "network" && causeCode !== "timeout") return "network";
   return null;
 }
 
@@ -2315,15 +2338,13 @@ export async function generateStructuredAIDebate(
   });
 
   const defaultPinnedCaller: DebateModelCaller = (stage, system, input, timeoutMs, authorStats, routeOverride) => {
-    const sb =
-      stage === "bear" && routeOverride && options.bearFallbackBudget
-        ? options.bearFallbackBudget
-        : stageBudgetFor(stage);
+    const sb = (routeOverride && options.stageBudgets?.[backupSlot(stage)]) || stageBudgetFor(stage);
     const pinnedRoute = routeOverride ?? options.pinnedRoutes?.[stage];
     const dispatchOptions: DispatchOptions | undefined =
       pinnedRoute || options.stageBudgets || options.maxTokensCap || options.dispatchGuard
         ? {
             privateGrant: options.privateGrant,
+            backup: Boolean(routeOverride),
             ...(pinnedRoute ? { pinnedRoute } : {}),
             ...(sb.maxOutputTokens > 0 ? { maxTokensCap: sb.maxOutputTokens } : {}),
             maxPromptBytes: sb.maxPromptBytes,
@@ -2343,11 +2364,14 @@ export async function generateStructuredAIDebate(
   };
   const isMock = options.isMock === true;
 
-  if (!options.caller) {
+  const pins = options.pinnedRoutes;
+  const hasBackups = debateStages.some(stage => pins?.[backupSlot(stage)]);
+  const unsafePlan = pins && (options.privateGrant ? hasBackups : !validPublicPins(pins));
+  if (!options.caller || unsafePlan) {
     const permitted = options.privateGrant
-      ? options.pinnedRoutes && !options.bearFallbackRoute && options.dispatchGuard &&
+      ? pins && !hasBackups && options.dispatchGuard &&
         options.stageBudgets && privateDebatePlan(options.privateGrant.mode)
-      : freeOnly();
+      : !unsafePlan && freeOnly();
     if (!permitted) {
       return buildDeterministicDebate(snapshot, {
         status: "unavailable",
@@ -2380,30 +2404,82 @@ export async function generateStructuredAIDebate(
   const totalBudget = Math.min(Math.max(options.totalTimeoutMs ?? 45000, 1000), 90000);
   const deadline = Math.min(start + totalBudget, options.deadline ?? Infinity);
   const remaining = () => Math.max(0, Math.floor(deadline - performance.now()));
-  // Prompt preparation consumes time too. Recheck before dispatch and reject late results.
-  const caller: DebateModelCaller = async (stage, system, input, budget, author, route) => {
-    const left = remaining();
-    const ms = Math.min(budget, left);
-    if (ms <= 0) return { data: null, error: "timeout", stats: { role: stage, latencyMs: 0 } };
-    // The provider aborts its own fetch. Bound the pipeline wait even if abort stalls.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<LLMCallResult<unknown>>((resolve) => {
-      timer = setTimeout(() => resolve({
-        data: null, error: "timeout", stats: { role: stage, latencyMs: left, causeCode: "timeout" },
-      }), left);
-    });
-    try {
-      const result = await Promise.race([
-        (options.caller ?? defaultPinnedCaller)(stage, system, input, ms, author, route),
-        expired,
-      ]);
-      return performance.now() >= deadline
-        ? { data: null, error: "timeout", stats: { ...result.stats, causeCode: "timeout" } }
-        : result;
-    } finally {
-      clearTimeout(timer);
+  const configuredAttempt = Number(process.env.LLM_ATTEMPT_TIMEOUT_MS);
+  const attemptCap = Math.min(
+    hasBackups ? MAX_BACKED_ATTEMPT_MS : Infinity,
+    pins && Number.isFinite(configuredAttempt) && configuredAttempt > 0 ? configuredAttempt : Infinity,
+  );
+  // Adaptively allocate up to attemptCap while reserving meaningful time for
+  // every remaining candidate slot. Fast/healthy primaries release unused time
+  // dynamically to later stages and backups.
+  type StageResult = LLMCallResult<unknown> & { stats: DebateCallStatsInternal };
+  async function runStage(stage: DebateStageName, system: string, input: string, author?: LLMCallStats): Promise<StageResult> {
+    const primary = pins?.[stage], backup = pins?.[backupSlot(stage)];
+    const downstream = debateStages.slice(debateStages.indexOf(stage) + 1)
+      .reduce((n, next) => n + (pins?.[backupSlot(next)] ? 2 : 1), 0);
+    const started = performance.now();
+
+    async function attempt(alternate?: Route): Promise<LLMCallResult<unknown>> {
+      const route = alternate ?? primary;
+      const budget = (alternate && options.stageBudgets?.[backupSlot(stage)]) || stageBudgetFor(stage);
+      const stats: LLMCallStats = { role: stage, latencyMs: 0, provider: route?.provider, requestedModel: route?.model };
+      if (promptTotalBytes(system, input) > budget.maxPromptBytes) {
+        return { data: null, error: "quota", stats: { ...stats, causeCode: "pre_dispatch_error" } };
+      }
+      const futureSlots = downstream + Number(Boolean(backup && !alternate));
+      const ms = computeAttemptBudgetMs(remaining(), futureSlots, attemptCap);
+      const timeout: LLMCallResult<unknown> = {
+        data: null, error: "timeout", stats: { ...stats, latencyMs: ms, causeCode: "timeout" },
+      };
+      if (ms <= 0) return timeout;
+      const end = performance.now() + ms;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        // Bound even a stalled abort or a caller that never settles. Preserve
+        // the attempted pin when no provider result arrives before the timer.
+        const pending = (options.caller ?? defaultPinnedCaller)(stage, system, input, ms, author, alternate);
+        const expired = new Promise<LLMCallResult<unknown>>(resolve => {
+          timer = setTimeout(() => resolve(timeout), ms);
+        });
+        const result = await Promise.race([pending, expired]);
+        if (!result.error && (performance.now() >= end || remaining() <= 0)) {
+          // Never treat a returned invalid selection or identity as a retryable transport failure.
+          return { data: null, error: "timeout", stats: { ...result.stats, causeCode: "abort" } };
+        }
+        return result;
+      } catch {
+        return { data: null, error: "internal", stats: { ...stats, causeCode: "pre_dispatch_error" } };
+      } finally {
+        clearTimeout(timer);
+      }
     }
-  };
+
+    const first = await attempt();
+    const reason = classifyTransientFallback(first);
+    const stats = first.stats;
+    if (!backup || !primary || !reason || options.privateGrant ||
+        stats.provider !== primary.provider || stats.requestedModel !== primary.model ||
+        (stats.actualModel !== undefined && !matchesPin(stats, primary)) ||
+        remaining() < (downstream + 1) * MIN_BACKUP_SLOT_MS) return first;
+
+    options.onStageChange?.(stage, "Trying the backup model for this stage.");
+    const second = await attempt(backup);
+    return {
+      ...second,
+      stats: {
+        ...second.stats,
+        attempts: 2,
+        totalLatencyMs: Math.round(performance.now() - started),
+        fallbackUsed: true,
+        fallbackReason: reason,
+        primaryProvider: stats.provider,
+        primaryRequestedModel: stats.requestedModel,
+        primaryStatus: stats.status,
+        primaryError: first.error,
+        primaryCauseCode: stats.causeCode,
+      },
+    };
+  }
 
   const catalogue = buildDebateCatalogue(snapshot);
   const hasAnyValidPoints = snapshot.facts.some(
@@ -2436,8 +2512,7 @@ export async function generateStructuredAIDebate(
 
   // --- Stage 1: Bull ---
   options.onStageChange?.("bull", "Stage 1/3: Bull agent selecting supported favorable evidence...");
-  const bullBudget = Math.ceil(remaining() / 3);
-  if (bullBudget <= 0) {
+  if (remaining() <= 0) {
     return buildDeterministicDebate(snapshot, {
       status: "unavailable",
       label: "AI Unavailable · Offline Fallback Displayed",
@@ -2470,37 +2545,9 @@ export async function generateStructuredAIDebate(
     "bullCandidates",
   );
 
-  let bullRes: LLMCallResult<unknown>;
-  const bullStarted = performance.now();
-  if (promptTotalBytes(BULL_STRUCTURED_INSTRUCTION, bullPromptInput) > bullMaxPromptBytes) {
-    const pinned = options.pinnedRoutes?.bull;
-    bullRes = {
-      data: null,
-      error: "quota",
-      stats: {
-        role: "bull",
-        latencyMs: 0,
-        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
-        causeCode: "pre_dispatch_error",
-      },
-    };
-  } else try {
-    bullRes = await caller("bull", BULL_STRUCTURED_INSTRUCTION, bullPromptInput, bullBudget);
-  } catch {
-    const pinned = options.pinnedRoutes?.bull;
-    bullRes = {
-      data: null,
-      error: "internal",
-      stats: {
-        role: "bull",
-        latencyMs: Math.round(performance.now() - bullStarted),
-        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
-        causeCode: "pre_dispatch_error",
-      },
-    };
-  }
-
-  if (!isMock && options.pinnedRoutes && !bullRes.error && !matchesPin(bullRes.stats, options.pinnedRoutes.bull)) {
+  const bullRes = await runStage("bull", BULL_STRUCTURED_INSTRUCTION, bullPromptInput);
+  if (!isMock && pins && !bullRes.error && !matchesPin(bullRes.stats,
+      bullRes.stats.fallbackUsed ? pins.bullFallback! : pins.bull)) {
     bullRes.error = "disabled";
   }
   if (bullRes.error || bullRes.data == null) {
@@ -2628,10 +2675,7 @@ export async function generateStructuredAIDebate(
 
   // --- Stage 2: Bear ---
   options.onStageChange?.("bear", "Stage 2/3: Bear agent testing Bull case against supported risk evidence...");
-  const bearBudget = options.bearFallbackRoute
-    ? Math.floor(remaining() / 3)
-    : Math.ceil(remaining() / 2);
-  if (bearBudget <= 0) {
+  if (remaining() <= 0) {
     recordVerification(false);
     return buildDeterministicDebate(snapshot, {
       status: "partial",
@@ -2684,111 +2728,9 @@ export async function generateStructuredAIDebate(
     (item) => item?.kind === "signal_risk",
   );
 
-  let bearRes: LLMCallResult<unknown> & { stats: DebateCallStatsInternal };
-  const bearStarted = performance.now();
-  if (promptTotalBytes(BEAR_STRUCTURED_INSTRUCTION, bearPromptInput) > bearMaxPromptBytes) {
-    const pinned = options.pinnedRoutes?.bear;
-    bearRes = {
-      data: null,
-      error: "quota",
-      stats: {
-        role: "bear",
-        latencyMs: 0,
-        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
-        causeCode: "pre_dispatch_error",
-      },
-    };
-  } else try {
-    bearRes = await caller("bear", BEAR_STRUCTURED_INSTRUCTION, bearPromptInput, bearBudget);
-  } catch {
-    const pinned = options.pinnedRoutes?.bear;
-    bearRes = {
-      data: null,
-      error: "internal",
-      stats: {
-        role: "bear",
-        latencyMs: Math.round(performance.now() - bearStarted),
-        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
-        causeCode: "pre_dispatch_error",
-      },
-    };
-  }
-
-  // Optional single bounded Bear fallback ONLY on transient 429 / upstream 5xx / network / timeout
-  // when adequate time remains for both the fallback attempt and Judge.
-  const bearFallbackRoute = options.bearFallbackRoute;
-  const fallbackReason = bearFallbackRoute ? classifyTransientBearFallback(bearRes) : null;
-  const pins = options.pinnedRoutes;
-  const routeId = (r: Route) => `${r.provider}/${r.model}`;
-  if (bearFallbackRoute && fallbackReason && pins &&
-      bearRes.stats.provider === pins.bear.provider && bearRes.stats.requestedModel === pins.bear.model &&
-      exactBearFailover(routeId(pins.bull), routeId(pins.bear), routeId(bearFallbackRoute), routeId(pins.judge))) {
-    const remAfterPrimary = remaining();
-    if (remAfterPrimary >= MIN_BEAR_FALLBACK_REMAINING_MS + MIN_JUDGE_RESERVE_MS) {
-      const primaryBearRes = bearRes;
-      const fallbackBudgetConfig = options.bearFallbackBudget ?? stageBudgetFor("bear");
-      const bearFallbackTimeoutMs = Math.min(
-        remAfterPrimary - MIN_JUDGE_RESERVE_MS,
-        Math.ceil(remAfterPrimary / 2),
-      );
-      options.onStageChange?.("bear", "Stage 2/3: Primary Bear unavailable; trying pinned free Bear backup once...");
-      let fallbackRes: LLMCallResult<unknown>;
-      const fbStarted = performance.now();
-      if (promptTotalBytes(BEAR_STRUCTURED_INSTRUCTION, bearPromptInput) > fallbackBudgetConfig.maxPromptBytes) {
-        fallbackRes = {
-          data: null,
-          error: "quota",
-          stats: {
-            role: "bear",
-            latencyMs: 0,
-            provider: bearFallbackRoute.provider,
-            requestedModel: bearFallbackRoute.model,
-            causeCode: "pre_dispatch_error",
-          },
-        };
-      } else {
-        try {
-          fallbackRes = await caller(
-            "bear",
-            BEAR_STRUCTURED_INSTRUCTION,
-            bearPromptInput,
-            bearFallbackTimeoutMs,
-            undefined,
-            bearFallbackRoute,
-          );
-        } catch {
-          fallbackRes = {
-            data: null,
-            error: "internal",
-            stats: {
-              role: "bear",
-              latencyMs: Math.round(performance.now() - fbStarted),
-              provider: bearFallbackRoute.provider,
-              requestedModel: bearFallbackRoute.model,
-              causeCode: "pre_dispatch_error",
-            },
-          };
-        }
-      }
-      bearRes = {
-        ...fallbackRes,
-        stats: {
-          ...fallbackRes.stats,
-          attempts: 2,
-          totalLatencyMs: Math.round(performance.now() - bearStarted),
-          fallbackUsed: true,
-          fallbackReason,
-          ...(primaryBearRes.stats.provider ? { primaryProvider: primaryBearRes.stats.provider } : {}),
-          ...(primaryBearRes.stats.requestedModel ? { primaryRequestedModel: primaryBearRes.stats.requestedModel } : {}),
-          ...(primaryBearRes.stats.status !== undefined ? { primaryStatus: primaryBearRes.stats.status } : {}),
-          ...(primaryBearRes.error ? { primaryError: primaryBearRes.error } : {}),
-          ...(primaryBearRes.stats.causeCode ? { primaryCauseCode: primaryBearRes.stats.causeCode } : {}),
-        },
-      };
-    }
-  }
-
-  if (!isMock && options.pinnedRoutes && !bearRes.error && !matchesPin(bearRes.stats, bearRes.stats.fallbackUsed ? bearFallbackRoute! : options.pinnedRoutes.bear)) {
+  const bearRes = await runStage("bear", BEAR_STRUCTURED_INSTRUCTION, bearPromptInput);
+  if (!isMock && pins && !bearRes.error && !matchesPin(bearRes.stats,
+      bearRes.stats.fallbackUsed ? pins.bearFallback! : pins.bear)) {
     bearRes.error = "disabled";
   }
   if (bearRes.error || bearRes.data == null) {
@@ -2921,8 +2863,7 @@ export async function generateStructuredAIDebate(
 
   // --- Stage 3: Judge ---
   options.onStageChange?.("judge", "Stage 3/3: Judge weighing verified Bull and Bear evidence...");
-  const judgeBudget = remaining();
-  if (judgeBudget <= 0) {
+  if (remaining() <= 0) {
     recordVerification(false);
     return buildDeterministicDebate(snapshot, {
       status: "partial",
@@ -2993,36 +2934,7 @@ export async function generateStructuredAIDebate(
     (item) => item?.topic === "signal_divergence",
   );
 
-  let judgeRes: LLMCallResult<unknown>;
-  const judgeStarted = performance.now();
-  if (promptTotalBytes(JUDGE_STRUCTURED_INSTRUCTION, judgePromptInput) > judgeMaxPromptBytes) {
-    const pinned = options.pinnedRoutes?.judge;
-    judgeRes = {
-      data: null,
-      error: "quota",
-      stats: {
-        role: "judge",
-        latencyMs: 0,
-        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
-        causeCode: "pre_dispatch_error",
-      },
-    };
-  } else try {
-    judgeRes = await caller("judge", JUDGE_STRUCTURED_INSTRUCTION, judgePromptInput, judgeBudget, bullRes.stats);
-  } catch {
-    const pinned = options.pinnedRoutes?.judge;
-    judgeRes = {
-      data: null,
-      error: "internal",
-      stats: {
-        role: "judge",
-        latencyMs: Math.round(performance.now() - judgeStarted),
-        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
-        causeCode: "pre_dispatch_error",
-      },
-    };
-  }
-
+  const judgeRes = await runStage("judge", JUDGE_STRUCTURED_INSTRUCTION, judgePromptInput, bullRes.stats);
   if (judgeRes.error || judgeRes.data == null) {
     const code = judgeRes.error ?? "invalid_json";
     recordVerification(false);
@@ -3054,9 +2966,10 @@ export async function generateStructuredAIDebate(
       bearRes.stats.requestedModel,
       options.pinnedRoutes.bull.model,
       options.pinnedRoutes.bear.model,
-      ...(options.bearFallbackRoute ? [options.bearFallbackRoute.model] : []),
+      pins?.bullFallback?.model,
+      pins?.bearFallback?.model,
     ].map(modelIdentity);
-    if (!matchesPin(judgeRes.stats, options.pinnedRoutes.judge) || !judgeActualId || authorIds.includes(judgeActualId)) {
+    if (!matchesPin(judgeRes.stats, judgeRes.stats.fallbackUsed ? options.pinnedRoutes.judgeFallback! : options.pinnedRoutes.judge) || !judgeActualId || authorIds.includes(judgeActualId)) {
       recordVerification(false);
       return buildDeterministicDebate(snapshot, {
         status: "partial",

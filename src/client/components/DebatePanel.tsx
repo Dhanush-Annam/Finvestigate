@@ -68,20 +68,18 @@ function modelLabel(stage: DebateStageStatus): string | null {
 }
 
 const FALLBACK_REASON_LABEL: Record<string, string> = {
-  quota_429: "rate limit (HTTP 429)",
-  upstream_5xx: "upstream server error (5xx)",
-  network: "network error",
-  timeout: "timeout",
+  quota_429: "reached its request limit",
+  rate_limited: "reached its usage limit",
+  upstream_5xx: "was temporarily unavailable",
+  network: "could not be reached",
+  timeout: "timed out",
 };
 
 function fallbackLabel(stage: DebateStageStatus): string | null {
   if (!stage.stats?.fallbackUsed) return null;
-  const primaryParts = [stage.stats.primaryProvider, stage.stats.primaryRequestedModel].filter(Boolean);
-  const primaryText = primaryParts.length ? primaryParts.join(" / ") : "primary model";
-  const reason = stage.stats.fallbackReason
-    ? FALLBACK_REASON_LABEL[stage.stats.fallbackReason] ?? stage.stats.fallbackReason
-    : "transient error";
-  return `Fallback after ${primaryText} (${reason})`;
+  const reason = stage.stats.fallbackReason && FALLBACK_REASON_LABEL[stage.stats.fallbackReason];
+  const primary = stage.stats.primaryRequestedModel || "The first model";
+  return `${primary} ${reason || "was unavailable"}.`;
 }
 
 function splitEvidenceChips(chips: VerifiedEvidenceChip[]): {
@@ -612,6 +610,13 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
           <InfoIcon size={16} />
           <div>
             <p>{runError || debate.notice}</p>
+            {!running && (["bull", "bear", "judge"] as const).map(stage => {
+              const result = debate.stages[stage];
+              if (!result.stats?.fallbackUsed) return null;
+              return <span key={stage} className="debate-stage-state" data-state={result.state}>
+                {stage[0].toUpperCase() + stage.slice(1)} · {result.state === "verified" ? "Backup verified" : "Backup unsuccessful"}
+              </span>;
+            })}
             {isMockPreview && (
               <p className="debate-notice-sub">
                 Mock preview only — generated with injected test doubles, not live AI.
@@ -687,8 +692,8 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
 
       {/* Technical stage & model telemetry tucked cleanly behind progressive disclosure */}
       <details className="debate-details-disclosure" open={hasStageIssue || undefined}>
-        <summary>Pipeline details, models &amp; snapshot metadata</summary>
-        <ol className="debate-stages" aria-label="Three-stage pipeline status">
+        <summary>Debate stages, models and report details</summary>
+        <ol className="debate-stages" aria-label="Debate stage status">
           {(["bull", "bear", "judge"] as DebateStageName[]).map((stageName) => {
             const st = debate.stages[stageName];
             const displayState = running ? "pending" : st.state;

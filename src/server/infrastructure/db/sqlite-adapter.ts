@@ -615,17 +615,18 @@ export class SqliteAdapter implements InvestigationRepository, PublicAIStore {
         const usedIds = new Set<string>();
         const upd = this.db.prepare("UPDATE ai_budget_ledger SET tokens = ? WHERE entry_id = ?");
         for (const s of req.stageActualTokens) {
-          if (typeof s.actualTokens !== "number" || !Number.isSafeInteger(s.actualTokens) || s.actualTokens <= 0) continue;
+          // Consume the matching row even when this reserved slot went unused.
+          const actual = Number.isSafeInteger(s.actualTokens) ? s.actualTokens! : 0;
           const match = modelRows.find((r) => r.scope_key === s.modelKey && !usedIds.has(r.entry_id));
           if (match) {
             usedIds.add(match.entry_id);
-            if (s.actualTokens > match.tokens) upd.run(s.actualTokens, match.entry_id);
+            if (actual > match.tokens) upd.run(actual, match.entry_id);
           }
           if (s.providerKey) {
             const provMatch = modelRows.find((r) => r.scope_key === s.providerKey && !usedIds.has(r.entry_id));
             if (provMatch) {
               usedIds.add(provMatch.entry_id);
-              if (s.actualTokens > provMatch.tokens) upd.run(s.actualTokens, provMatch.entry_id);
+              if (actual > provMatch.tokens) upd.run(actual, provMatch.entry_id);
             }
           }
         }

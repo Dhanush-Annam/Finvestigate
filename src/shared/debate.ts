@@ -93,6 +93,7 @@ export type DebateStageState = z.infer<typeof DebateStageStateSchema>;
 export const DebateNetworkCauseSchema = z.enum([
   "timeout",
   "abort",
+  "rate_limited",
   "pre_dispatch_error",
   "redirect_blocked",
   "dns_error",
@@ -109,6 +110,7 @@ export const DebateNetworkCauseSchema = z.enum([
 export type DebateNetworkCause = z.infer<typeof DebateNetworkCauseSchema>;
 
 export const DebateFallbackReasonSchema = z.enum([
+  "rate_limited",
   "quota_429",
   "upstream_5xx",
   "network",
