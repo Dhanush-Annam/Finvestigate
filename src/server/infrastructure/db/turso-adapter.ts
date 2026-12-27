@@ -405,7 +405,7 @@ export class TursoAdapter implements InvestigationRepository, PublicAIStore {
 
   async readLatestPublicDebateCacheForRun(company: string, runId: string): Promise<string | null> {
     const res = await this.client.execute({
-      sql: "SELECT response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? ORDER BY updated_at DESC LIMIT 1",
+      sql: "SELECT response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? AND CASE WHEN json_valid(fingerprint_json) THEN json_extract(fingerprint_json, '$.routeMode') END = 'public_free' ORDER BY updated_at DESC LIMIT 1",
       args: [company.toUpperCase(), runId],
     });
     const val = res.rows[0]?.response_json;
@@ -419,7 +419,7 @@ export class TursoAdapter implements InvestigationRepository, PublicAIStore {
   ): Promise<CachedDebateEntry[]> {
     const safeLimit = Math.max(1, Math.min(25, Math.floor(limit)));
     const res = await this.client.execute({
-      sql: "SELECT cache_key, fingerprint_json, response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? ORDER BY updated_at DESC LIMIT ?",
+      sql: "SELECT cache_key, fingerprint_json, response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? AND CASE WHEN json_valid(fingerprint_json) THEN json_extract(fingerprint_json, '$.routeMode') END = 'public_free' ORDER BY updated_at DESC LIMIT ?",
       args: [company.toUpperCase(), runId, safeLimit],
     });
     return res.rows

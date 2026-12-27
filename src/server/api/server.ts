@@ -13,15 +13,17 @@ import {
   isPublicAIStore,
   msUntilNextUtcDay,
   parsePublicAIConfig,
+  parsePrivateAIConfig,
   sanitizeDebateForPersistence,
   verifyCachedDebate,
 } from "../infrastructure/llm/public-ai-store.js";
-import { providers, freeOnly, aiReady, debateReady, providerStatus, routePlan } from "../infrastructure/llm/provider.js";
+import { canAccessPrivateDebate, grantPrivateDispatch, secretsEqual } from "../infrastructure/llm/private-access.js";
+import { providers, privateMode, freeOnly, aiReady, debateReady, providerStatus, routePlan } from "../infrastructure/llm/provider.js";
 import { checkAssertion } from "../domain/assertions.js";
 import cors from "cors";
 import express from "express";
 import helmet from "helmet";
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { existsSync } from "node:fs";
 import { resolve, join } from "node:path";
@@ -109,12 +111,6 @@ app.use(cors(getCorsOptions()));
 function allowLocalWrites(req: express.Request) {
   return process.env.NODE_ENV === "development" && process.env.ALLOW_LOCAL_WRITES === "true" &&
     ["127.0.0.1","::1","::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
-}
-
-function secretsEqual(provided: string, expected: string): boolean {
-  const providedDigest = createHash("sha256").update(provided, "utf8").digest();
-  const expectedDigest = createHash("sha256").update(expected, "utf8").digest();
-  return timingSafeEqual(providedDigest, expectedDigest);
 }
 
 export function requireMutationAuth(
@@ -306,6 +302,7 @@ function localAI(req: express.Request) {
   return isLoopbackPreview(req) && freeOnly() && aiReady();
 }
 function localDebateAI(req: express.Request) {
+  if (privateMode() === "paid_local") return debateAccess(req).canRunFromBrowser;
   return isLoopbackPreview(req) && freeOnly() && debateReady();
 }
 app.get("/api/ai/status",(req,res)=>{
@@ -347,11 +344,11 @@ function getAllowedOrigins(): string[] {
 
 export function isAllowedSameOriginBrowserRequest(req: express.Request): { ok: true } | { ok: false; status: 403 | 415; error: string } {
   if (!req.is("application/json")) {
-    return { ok: false, status: 415, error: "AI analysis requires Content-Type: application/json." };
+    return { ok: false, status: 415, error: "AI debate requires Content-Type: application/json." };
   }
   const secFetchSite = req.get("Sec-Fetch-Site");
   if (secFetchSite && secFetchSite.toLowerCase() === "cross-site") {
-    return { ok: false, status: 403, error: "Cross-site AI analysis requests are blocked." };
+    return { ok: false, status: 403, error: "Cross-site AI debate requests are blocked." };
   }
   const origin = req.get("Origin")?.trim();
   const host = req.get("Host")?.trim();
@@ -368,18 +365,18 @@ export function isAllowedSameOriginBrowserRequest(req: express.Request): { ok: t
       : "http";
   const expectedOrigin = `${proto}://${host}`;
   if (origin !== expectedOrigin) {
-    return { ok: false, status: 403, error: "Cross-origin AI analysis requests are blocked." };
+    return { ok: false, status: 403, error: "Cross-origin AI debate requests are blocked." };
   }
   const allowed = getAllowedOrigins();
   const isLoopbackOrigin = !isVercel && (origin.startsWith("http://127.0.0.1:") || origin.startsWith("http://localhost:"));
   if (!allowed.includes(origin) && !isLoopbackOrigin) {
-    return { ok: false, status: 403, error: "Origin is not allowed for AI analysis." };
+    return { ok: false, status: 403, error: "Origin is not allowed for AI debate." };
   }
   return { ok: true };
 }
 
-function publicBudgetNote(remaining: number, total: number, hasClientCap: boolean): string {
-  const base = `Shared public free-tier limit: ${remaining} of ${total} runs left today (UTC). Global cap applies across all visitors.`;
+function debateBudgetNote(remaining: number, total: number, hasClientCap: boolean): string {
+  const base = `${remaining} of ${total} runs left today (UTC) across this server.`;
   return hasClientCap ? `${base} Best-effort per-client limits may also apply.` : base;
 }
 
@@ -412,7 +409,7 @@ async function buildPostFailureAIStatus(
     };
   }
   const remainingAfter = Math.max(0, cfg.globalDailyRuns - stateAfter.globalDailyUsed);
-  const budgetNote = publicBudgetNote(remainingAfter, cfg.globalDailyRuns, cfg.perClientDailyRuns !== null);
+  const budgetNote = debateBudgetNote(remainingAfter, cfg.globalDailyRuns, cfg.perClientDailyRuns !== null);
   if (remainingAfter <= 0) {
     const retryAfterSeconds = Math.max(1, Math.ceil(msUntilNextUtcDay() / 1000));
     return {
@@ -444,8 +441,21 @@ function debateAccess(req: express.Request): {
   reason?: string;
 } {
   const isFree = freeOnly();
+  const paid = privateMode();
+  if (paid) {
+    const local = paid === "paid_local";
+    const ready = (!local || canAccessPrivateDebate(req, paid)) && parsePrivateAIConfig(paid).ok;
+    return {
+      enabled: ready, ready, freeOnly: false, canRunFromBrowser: local && ready,
+      mode: local ? "local_preview" : "authenticated",
+      publicState: ready ? "eligible" : "unavailable",
+      reason: !ready ? "Private AI debate is unavailable." : local
+        ? "Running a debate may incur charges on the configured provider accounts."
+        : "AI debate requires an authenticated server request. Browser runs are disabled.",
+    };
+  }
   const ready = isFree && debateReady();
-  if (isLoopbackPreview(req)) {
+  if (isLoopbackPreview(req) && process.env.PUBLIC_FREE_AI_DEBATE?.trim() !== "true") {
     if (!isFree) {
       return {
         enabled: false,
@@ -454,7 +464,7 @@ function debateAccess(req: express.Request): {
         canRunFromBrowser: false,
         mode: "local_preview",
         publicState: "unavailable",
-        reason: "AI debate failed closed because LLM_FREE_ONLY is disabled. Paid routes are blocked.",
+        reason: "This server does not allow the configured AI debate models.",
       };
     }
     if (!ready) {
@@ -465,7 +475,7 @@ function debateAccess(req: express.Request): {
         canRunFromBrowser: false,
         mode: "local_preview",
         publicState: "unavailable",
-        reason: "No eligible free-only routes are configured for Bull, Bear, and Judge.",
+        reason: "AI debate needs an available model for Bull, Bear and Judge.",
       };
     }
     return { enabled: true, ready: true, freeOnly: true, canRunFromBrowser: true, mode: "local_preview", publicState: "eligible" };
@@ -493,7 +503,7 @@ function debateAccess(req: express.Request): {
       canRunFromBrowser: true,
       mode: "public_free",
       publicState: "eligible",
-      budgetNote: publicBudgetNote(cfg.config.globalDailyRuns, cfg.config.globalDailyRuns, cfg.config.perClientDailyRuns !== null),
+      budgetNote: debateBudgetNote(cfg.config.globalDailyRuns, cfg.config.globalDailyRuns, cfg.config.perClientDailyRuns !== null),
     };
   }
   if (authEnabled) {
@@ -505,7 +515,7 @@ function debateAccess(req: express.Request): {
         canRunFromBrowser: false,
         mode: "authenticated",
         publicState: "unavailable",
-        reason: "AI debate failed closed because LLM_FREE_ONLY is disabled. Paid routes are blocked.",
+        reason: "This server does not allow the configured AI debate models.",
       };
     }
     if (!ready) {
@@ -516,7 +526,7 @@ function debateAccess(req: express.Request): {
         canRunFromBrowser: false,
         mode: "authenticated",
         publicState: "unavailable",
-        reason: "No eligible free-only routes are configured for Bull, Bear, and Judge.",
+        reason: "AI debate needs an available model for Bull, Bear and Judge.",
       };
     }
     return {
@@ -536,7 +546,7 @@ function debateAccess(req: express.Request): {
     canRunFromBrowser: false,
     mode: "disabled",
     publicState: "disabled",
-    reason: "AI analysis is turned off on this server. Showing the filing-backed comparison with no AI required.",
+    reason: "AI debate is turned off on this server. Showing the filing-backed comparison with no AI required.",
   };
 }
 
@@ -549,6 +559,7 @@ app.get("/api/investigations/:ticker/versions/:runId/debate", async (req, res) =
     const report = await readVersion(req.params.ticker, req.params.runId);
     const aiStatus = debateAccess(req);
     const key = debateCacheKey(report.company, report.runId!);
+    const paid = privateMode();
 
     // 1. Check in-memory cache for loopback/authenticated mode.
     const memoryCached =
@@ -564,27 +575,29 @@ app.get("/api/investigations/:ticker/versions/:runId/debate", async (req, res) =
     try {
       const repo = await getRepository();
       if (isPublicAIStore(repo)) {
-        const publicCfg = parsePublicAIConfig();
-        if (aiStatus.mode === "public_free" && publicCfg.ok) {
-          const fp = buildDebateFingerprint(report.company, report.runId!, publicCfg.config.routes);
-          const publicKey = computePublicDebateCacheKey(fp);
-          const state = await repo.getPublicAIState(publicKey);
-          const remaining = Math.max(0, publicCfg.config.globalDailyRuns - state.globalDailyUsed);
+        const accessible = paid && aiStatus.ready && canAccessPrivateDebate(req, paid);
+        const durable = accessible ? parsePrivateAIConfig(paid) : parsePublicAIConfig();
+        if ((accessible || aiStatus.mode === "public_free") && durable.ok) {
+          const fp = buildDebateFingerprint(report.company, report.runId!, durable.config.routes, undefined, undefined, paid);
+          const cacheKey = computePublicDebateCacheKey(fp);
+          const state = await repo.getPublicAIState(cacheKey);
+          const remaining = Math.max(0, durable.config.globalDailyRuns - state.globalDailyUsed);
           const baseStatus = {
             ...aiStatus,
-            budgetNote: publicBudgetNote(remaining, publicCfg.config.globalDailyRuns, publicCfg.config.perClientDailyRuns !== null),
+            budgetNote: debateBudgetNote(remaining, durable.config.globalDailyRuns, durable.config.perClientDailyRuns !== null),
           };
           if (state.cachedResponseJson) {
             const verified = verifyCachedDebate(state.cachedResponseJson, report, {
               fingerprintJson: state.cachedFingerprintJson ?? "",
-              cacheKey: state.cachedCacheKey ?? publicKey,
-              expectedRoutes: publicCfg.config.routes,
+              cacheKey: state.cachedCacheKey ?? cacheKey,
+              expectedRoutes: durable.config.routes,
+              privateMode: paid,
             });
             if (verified) {
               res.json({ ...verified, aiStatus: { ...baseStatus, publicState: "cached" } });
               return;
             }
-            req.log.warn("Rejected invalid persisted public AI debate cache record.");
+            req.log.warn("Rejected invalid persisted AI debate cache record.");
           }
           if (state.activeLeaseRetryAfterMs) {
             const retryAfterSeconds = Math.max(1, Math.ceil(state.activeLeaseRetryAfterMs / 1000));
@@ -596,7 +609,7 @@ app.get("/api/investigations/:ticker/versions/:runId/debate", async (req, res) =
             const deterministic = buildDeterministicDebate(report, {
               status: "fallback",
               label: "Deterministic Evidence Comparison (AI Running)",
-              notice: `AI analysis is already running for this version. Retry in about ${retryAfterSeconds}s to view the verified result.`,
+              notice: `AI debate is already running for this version. Retry in about ${retryAfterSeconds}s to view the verified result.`,
             });
             res.json({ ...deterministic, aiStatus: runningStatus });
             return;
@@ -612,12 +625,14 @@ app.get("/api/investigations/:ticker/versions/:runId/debate", async (req, res) =
             const deterministic = buildDeterministicDebate(report, {
               status: "fallback",
               label: "Deterministic Evidence Comparison (Daily AI Limit Reached)",
-              notice: "Today's shared free AI budget has been reached. The filing-backed comparison remains available below; AI analysis resets at 00:00 UTC.",
+              notice: "Today's AI debate limit resets at 00:00 UTC. The filing-backed comparison remains available.",
             });
             res.json({ ...deterministic, aiStatus: budgetStatus });
             return;
           }
-          const eligibleNotice = "Run AI analysis to weigh the Bull, Bear, and Judge case using the server's free-tier models. Showing the filing-backed comparison until verified AI completes.";
+          const eligibleNotice = aiStatus.canRunFromBrowser
+            ? "Run an AI debate to weigh both cases against this report. The rule-based comparison stays available."
+            : "An authenticated server can run an AI debate on this report.";
           const deterministic = buildDeterministicDebate(report, {
             status: "fallback",
             label: "Deterministic Evidence Comparison (No AI Used)",
@@ -629,7 +644,7 @@ app.get("/api/investigations/:ticker/versions/:runId/debate", async (req, res) =
 
         // Even when public AI is disabled/unavailable, serve strictly verified read-only cached results
         // whose fingerprint still matches current schema, prompt, policy, formula, and source versions.
-        if (typeof repo.readRecentPublicDebateCacheEntriesForRun === "function") {
+        if (!paid && typeof repo.readRecentPublicDebateCacheEntriesForRun === "function") {
           const entries = await repo.readRecentPublicDebateCacheEntriesForRun(report.company, report.runId!, 10);
           let rejectedAny = false;
           for (const entry of entries) {
@@ -650,12 +665,12 @@ app.get("/api/investigations/:ticker/versions/:runId/debate", async (req, res) =
       }
     } catch {
       // Fail closed cleanly to deterministic comparison if durable cache storage fails.
-      req.log.warn("Durable public AI cache lookup failed; serving deterministic fallback.");
-      if (aiStatus.mode === "public_free") {
+      req.log.warn("Durable AI debate cache lookup failed. Serving the rule-based comparison.");
+      if (paid || aiStatus.mode === "public_free") {
         const deterministic = buildDeterministicDebate(report, {
           status: "fallback",
           label: "Deterministic Evidence Comparison (AI Temporarily Unavailable)",
-          notice: "AI analysis is temporarily unavailable because quota storage could not be reached. Showing the filing-backed comparison.",
+          notice: "AI debate is temporarily unavailable because quota storage could not be reached. Showing the filing-backed comparison.",
         });
         res.json({
           ...deterministic,
@@ -672,9 +687,9 @@ app.get("/api/investigations/:ticker/versions/:runId/debate", async (req, res) =
     }
 
     const notice = aiStatus.canRunFromBrowser
-      ? "Run AI analysis (Bull → Bear → Judge) to evaluate this saved version with the configured free-only server models. Showing the filing-backed comparison until verified AI completes."
+      ? "Run an AI debate to weigh both cases against this report. The rule-based comparison stays available."
       : aiStatus.mode === "authenticated" && aiStatus.enabled
-        ? "Authenticated server-to-server AI debate is enabled (browser runs are disabled; no client secret accepted). Showing deterministic comparison until a cached server-side run exists."
+        ? "AI debate requires an authenticated server request. You can still read the rule-based comparison."
         : aiStatus.reason || "No AI model is enabled on this server (no key required). Showing deterministic evidence comparison from saved filings.";
     const deterministic = buildDeterministicDebate(report, {
       status: "fallback",
@@ -689,12 +704,8 @@ app.get("/api/investigations/:ticker/versions/:runId/debate", async (req, res) =
 });
 
 // Strict three-stage Bull -> Bear -> Judge debate execution.
-// Supports three strictly isolated modes:
-//   1. Private loopback preview (isLoopbackPreview)
-//   2. Server-to-server authenticated mode (API_SECRET_KEY + ENABLE_MODEL_DEBATES=true)
-//   3. Explicit opt-in durable public free-tier browser mode (PUBLIC_FREE_AI_DEBATE=true)
-// Fails closed in ALL modes unless LLM_FREE_ONLY !== "false" AND eligible free-only
-// routes exist. Never accepts browser-supplied keys, prompts, or models.
+// The browser demo always uses the pinned free plan and durable admission.
+// Private paid requests share the limits, never the public cache identity.
 const debateRateLimiter = rateLimiter(10, 60_000);
 app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter, async (req, res) => {
   const loopbackMode = isLoopbackPreview(req);
@@ -707,31 +718,20 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
   const authModeActive = Boolean(secretKey) && process.env.ENABLE_MODEL_DEBATES === "true";
   const publicOptIn = process.env.PUBLIC_FREE_AI_DEBATE?.trim() === "true";
 
-  // 1. Private loopback preview (preserved behavior)
-  if (loopbackMode) {
-    const validLocalOrigin =
-      req.get("Origin") === "http://" + req.get("Host") &&
-      Boolean(req.is("application/json"));
-    if (!validLocalOrigin) {
-      res.status(403).json({
-        code: "disabled",
-        status: "unavailable",
-        error: "Cross-origin or non-JSON debate requests are blocked.",
-      });
-      return;
-    }
-  } else if (authModeActive && (suppliedToken || !publicOptIn)) {
-    // 2. Server-to-server authenticated mode (preserved behavior)
-    if (!suppliedToken || !secretsEqual(suppliedToken, secretKey!)) {
-      res.status(401).json({
-        code: "auth",
-        status: "unavailable",
-        error: "Unauthorized: AI debate execution requires a valid API key or Bearer token.",
+  const paid = privateMode();
+  const privateGrant = paid && grantPrivateDispatch(req, paid);
+  if (paid) {
+    if (!privateGrant) {
+      res.status(paid === "paid_authenticated" && !req.get("Origin") && !req.get("Sec-Fetch-Site") ? 401 : 403).json({
+        code: "auth", status: "unavailable", error: "Private AI debate request denied.",
       });
       return;
     }
   } else if (publicOptIn) {
-    // 3. Explicit opt-in durable public free-tier browser route
+    if (authModeActive && suppliedToken && !secretsEqual(suppliedToken, secretKey!)) {
+      res.status(401).json({code: "auth", status: "unavailable", error: "Invalid server credentials."});
+      return;
+    }
     const originCheck = isAllowedSameOriginBrowserRequest(req);
     if (!originCheck.ok) {
       res.status(originCheck.status).json({
@@ -741,18 +741,37 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
       });
       return;
     }
-
-    const bodyCheck = z.object({}).strict().safeParse(req.body ?? {});
-    if (!bodyCheck.success) {
-      res.status(400).json({
-        code: "schema",
-        status: "unavailable",
-        error: "Do not pass custom prompts, models, or credentials to the debate endpoint.",
+  } else if (loopbackMode) {
+    if (req.get("Origin") !== "http://" + req.get("Host") || !req.is("application/json")) {
+      res.status(403).json({
+        code: "disabled", status: "unavailable", error: "Cross-origin or non-JSON debate requests are blocked.",
       });
       return;
     }
+  } else if (authModeActive) {
+    if (!suppliedToken || !secretsEqual(suppliedToken, secretKey!)) {
+      res.status(401).json({
+        code: "auth", status: "unavailable", error: "Unauthorized: AI debate execution requires a valid API key or Bearer token.",
+      });
+      return;
+    }
+  } else {
+    res.status(503).json({
+      code: "disabled", status: "unavailable", error: "AI debate is off. The rule-based comparison is still available.",
+    });
+    return;
+  }
 
-    const cfgResult = parsePublicAIConfig();
+  if (!z.object({}).strict().safeParse(req.body ?? {}).success) {
+    res.status(400).json({
+      code: "schema", status: "unavailable",
+      error: "Do not pass custom prompts, models, or credentials to the debate endpoint.",
+    });
+    return;
+  }
+
+  if (publicOptIn || privateGrant) {
+    const cfgResult = paid ? parsePrivateAIConfig(paid) : parsePublicAIConfig();
     if (!cfgResult.ok) {
       res.status(503).json({
         code: cfgResult.code === "free_only_required" ? "free_only_required" : "disabled",
@@ -771,15 +790,19 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
         res.status(503).json({
           code: "unavailable",
           status: "unavailable",
-          error: "Durable quota storage is unavailable. Public AI analysis failed closed.",
+          error: "AI debate is unavailable because usage limits cannot be checked.",
         });
         return;
       }
 
-      const fp = buildDebateFingerprint(report.company, report.runId!, cfg.routes);
+      const fp = buildDebateFingerprint(report.company, report.runId!, cfg.routes, undefined, undefined, paid);
       const cacheKey = computePublicDebateCacheKey(fp);
       const fingerprintJson = JSON.stringify(fp);
       const clientKey = cfg.perClientDailyRuns !== null ? deriveTrustedClientKey(req) : null;
+      if (cfg.perClientDailyRuns !== null && !clientKey) {
+        res.status(503).json({code:"unavailable", status:"unavailable", error:"Client usage limits cannot be checked."});
+        return;
+      }
       const stageLimits = buildStageLimitsFromConfig(cfg);
       const deadline = performance.now() + cfg.perRunTimeoutMs;
       const nowMs = Date.now();
@@ -803,9 +826,10 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           fingerprintJson: admission.fingerprintJson ?? "",
           cacheKey: admission.cacheKey ?? cacheKey,
           expectedRoutes: cfg.routes,
+          privateMode: paid,
         });
         if (!verified) {
-          req.log.warn("Rejected invalid persisted public AI debate cache record on POST.");
+          req.log.warn("Rejected invalid persisted AI debate cache record on POST.");
           res.status(503).json({
             code: "unavailable",
             status: "unavailable",
@@ -830,7 +854,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           code: "busy",
           status: "unavailable",
           retryAfterSeconds,
-          error: "AI analysis is already running for this version. Retry shortly.",
+          error: "AI debate is already running for this version. Retry shortly.",
           aiStatus: { ...debateAccess(req), publicState: "running", retryAfterSeconds },
         });
         return;
@@ -843,7 +867,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           code: "busy",
           status: "unavailable",
           retryAfterSeconds,
-          error: "AI analysis is at capacity right now. Try again shortly.",
+          error: "AI debate is at capacity right now. Try again shortly.",
           aiStatus: { ...debateAccess(req), publicState: "unavailable", retryAfterSeconds },
         });
         return;
@@ -858,10 +882,10 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
         res.setHeader("Retry-After", String(retryAfterSeconds));
         const msg =
           admission.kind === "daily_budget_exhausted"
-            ? "Today's shared free AI budget has been reached. Try again after 00:00 UTC."
+            ? "Today's AI debate limit has been reached. Try again after 00:00 UTC."
             : admission.kind === "client_budget_exhausted"
-              ? "Your free AI run limit for today has been reached. Try again after 00:00 UTC."
-              : "Free model quota reached. Try again later.";
+              ? "Your AI debate limit for today has been reached. Try again after 00:00 UTC."
+              : "Model quota reached. Try again later.";
         res.status(429).json({
           code: "quota",
           status: "unavailable",
@@ -893,13 +917,14 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           totalTimeoutMs: cfg.perRunTimeoutMs,
           deadline,
           pinnedRoutes,
+          privateGrant,
           ...(pinnedBearFallback
             ? { bearFallbackRoute: pinnedBearFallback, bearFallbackBudget: cfg.stageBudgets.bearFallback }
             : {}),
           stageBudgets: cfg.stageBudgets,
           dispatchGuard: (route, role, estimatedTokens, detail) => {
             if (role !== "bull" && role !== "bear" && role !== "judge") return false;
-            if (!freeOnly()) return false;
+            if (paid ? privateMode() !== paid || !canAccessPrivateDebate(req, paid) : !freeOnly()) return false;
             if (performance.now() >= deadline || Date.now() >= admission.expiresAt) return false;
             let slot: string = role;
             let stageBudget = cfg.stageBudgets[role];
@@ -941,13 +966,13 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           })
           .catch(() => {});
         req.log.warn({
-          event: "public_ai_exception",
+          event: paid ? "private_ai_exception" : "public_ai_exception",
           failureCode: "exception",
         });
         res.status(503).json({
           code: "unavailable",
           status: "unavailable",
-          error: "AI analysis could not be completed. Showing the filing-backed comparison.",
+          error: "AI debate could not be completed. Showing the filing-backed comparison.",
           aiStatus: await buildPostFailureAIStatus(req, cfg, repo, cacheKey, { httpStatus: 503 }),
         });
         return;
@@ -959,6 +984,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           fingerprintJson,
           cacheKey,
           expectedRoutes: cfg.routes,
+          privateMode: paid,
         });
         if (!rechecked) {
           await repo
@@ -1046,7 +1072,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
           aiStatus: {
             ...debateAccess(req),
             publicState: "cached",
-            budgetNote: publicBudgetNote(remainingAfter, cfg.globalDailyRuns, cfg.perClientDailyRuns !== null),
+            budgetNote: debateBudgetNote(remainingAfter, cfg.globalDailyRuns, cfg.perClientDailyRuns !== null),
           },
         });
         return;
@@ -1067,7 +1093,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
         .catch(() => {});
 
       req.log.warn({
-        event: "public_ai_partial_failure",
+        event: paid ? "private_ai_partial_failure" : "public_ai_partial_failure",
         debateStatus: result.status,
         stage: failedStageName ?? "unknown",
         failureCode,
@@ -1105,33 +1131,14 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
       res.status(failure.status).json(failure);
       return;
     }
-  } else {
-    // 4. Default: disabled!
-    res.status(503).json({
-      code: "disabled",
-      status: "unavailable",
-      error: "AI debate is disabled on this server. Deterministic evidence comparison remains available via GET.",
-    });
-    return;
   }
 
-  // Reject any unexpected request body fields (no browser-supplied keys/prompts/models).
-  const bodyCheck = z.object({}).strict().safeParse(req.body ?? {});
-  if (!bodyCheck.success) {
-    res.status(400).json({
-      code: "schema",
-      status: "unavailable",
-      error: "Do not pass custom prompts, models, or credentials to the debate endpoint.",
-    });
-    return;
-  }
-
-  // Fail closed in ALL modes (including authenticated) before any model call.
+  // Only legacy private free requests can reach the in-memory coordinator.
   if (!freeOnly()) {
     res.status(503).json({
       code: "free_only_required",
       status: "unavailable",
-      error: "AI debate failed closed because LLM_FREE_ONLY is disabled. Paid routes are blocked.",
+      error: "This server does not allow the configured AI debate models.",
     });
     return;
   }
@@ -1139,7 +1146,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
     res.status(503).json({
       code: "disabled",
       status: "unavailable",
-      error: "No eligible free-only routes are configured for Bull, Bear, and Judge.",
+      error: "AI debate needs an available model for Bull, Bear and Judge.",
     });
     return;
   }

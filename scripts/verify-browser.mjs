@@ -9,7 +9,8 @@ const {server,port}=await listenOnFetchSafeServer(()=>createServer().listen(0,"1
 const url="http://127.0.0.1:"+port;
 let browser;
 try {
-  Object.assign(process.env,{NODE_ENV:"production",VERCEL:"",FINVESTIGATE_V2_TURSO_URL:"",
+  Object.assign(process.env,{VITEST:"1",LOCAL_PAID_AI:"false",LLM_ALLOW_PAID:"false",PUBLIC_FREE_AI_DEBATE:"false",
+    ENABLE_MODEL_DEBATES:"false",NODE_ENV:"production",VERCEL:"",FINVESTIGATE_V2_TURSO_URL:"",
     FINVESTIGATE_V2_TURSO_TOKEN:"",SQLITE_PATH:":memory:",LOG_LEVEL:"silent",ALLOWED_ORIGINS:url,API_SECRET_KEY:""});
   Object.assign(process.env,{HOST:"127.0.0.1",LOCAL_FREE_AI:"true",LLM_FREE_ONLY:"true",LLM_OFFLINE:"false",
     LLM_PROVIDER:"openrouter",OPENROUTER_API_KEY:"browser-test",LLM_MODEL:"test/writer:free",
@@ -21,9 +22,10 @@ try {
   let nvdaForMock=null;
   globalThis.fetch=async (target,init)=>{
     if(new URL(target).origin===url) return original(target,init);
-    assert.equal(target,"https://openrouter.ai/api/v1/chat/completions");
+    const paid = process.env.LOCAL_PAID_AI === "true";
+    assert.equal(target,paid ? "https://api.openai.com/v1/chat/completions" : "https://openrouter.ai/api/v1/chat/completions");
     const {model,provider,messages}=JSON.parse(init.body);
-    assert.equal(provider.max_price.request,0);
+    if (!paid) assert.equal(provider.max_price.request,0);
     const system=messages?.[0]?.content || "";
     if(system.includes("Stage 1 (Bull)") || system.includes("Stage 2 (Bear)") || system.includes("Stage 3 (Judge)")){
       debateAttempts.push(model);
@@ -173,7 +175,7 @@ nvdaForMock=await (await original(url+"/api/investigations/NVDA")).json();
 await p.setViewportSize({width:390,height:844});
 await p.goto(url+"/company/NVDA/debate");
 await p.getByRole("heading",{name:"Bull vs. Bear debate"}).waitFor();
-await p.getByRole("button",{name:/Run AI (analysis|debate)/}).click();
+await p.getByRole("button",{name:"Run AI debate",exact:true}).click();
 await p.locator(".debate-mode-badge").filter({hasText:"Verified AI Debate"}).waitFor({timeout:5000});
 assert.match(await p.locator(".debate-quality-pill").innerText(),/Judge interpretation:/);
 assert.equal(debateAttempts.length,3);
@@ -187,13 +189,14 @@ assert.equal(debateAttempts.length,3);
 // Browser test: AAPL verified debate UI polish (collapsed Piotroski/Beneish inputs, no raw IDs in text, expanded desktop+mobile, keyboard focus)
 await p.setViewportSize({width:1440,height:900});
 await p.goto(url+"/company/AAPL/debate");
-await p.getByRole("button",{name:/Run AI (analysis|debate)/}).click();
+await p.getByRole("button",{name:"Run AI debate",exact:true}).click();
 await p.locator(".debate-mode-badge").filter({hasText:"Verified AI Debate"}).waitFor({timeout:5000});
 const aaplText=await p.locator(".debate-panel").innerText();
 assert(!/CALC-AAPL-|AAPL-REV-FY|AAPL-NETINCOME-FY/.test(aaplText),"Raw ref IDs leaked into visible AAPL debate text");
 const inputToggles=p.locator(".debate-inputs-toggle");
 assert((await inputToggles.count())>=2,"Expected collapsible source input toggles for Piotroski and Beneish");
 assert.equal(await inputToggles.first().getAttribute("aria-expanded"),"false");
+if (process.env.CLARITY_SHOTS) await p.screenshot({path:process.env.CLARITY_SHOTS+"/debate-after-AAPL-desktop.png",fullPage:true});
 // Expand source inputs via keyboard, open an input chip, verify full raw ID in dialog, restore focus on Escape
 await inputToggles.first().focus();
 await p.keyboard.press("Enter");
@@ -210,6 +213,7 @@ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidt
 // Mobile check with expanded source inputs
 await p.setViewportSize({width:390,height:844});
 assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,"AAPL expanded mobile overflow");
+if (process.env.CLARITY_SHOTS) await p.screenshot({path:process.env.CLARITY_SHOTS+"/debate-after-AAPL-mobile.png",fullPage:true});
 // 320px zero overflow with expanded source inputs
 await p.setViewportSize({width:320,height:844});
 assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,"AAPL expanded 320px overflow");
@@ -219,14 +223,36 @@ await p.setViewportSize({width:1440,height:900});
 await p.route("**/api/investigations/INTC/versions/*/debate",async route=>{
   const resp=await route.fetch();
   const body=await resp.json();
-  body.aiStatus={enabled:true,ready:true,freeOnly:true,canRunFromBrowser:false,mode:"authenticated",reason:"Server-to-server authenticated AI mode is enabled."};
+  body.aiStatus={enabled:true,ready:true,freeOnly:false,canRunFromBrowser:false,mode:"authenticated",reason:"Server-to-server authenticated AI mode is enabled."};
   await route.fulfill({response:resp,json:body});
 });
 await p.goto(url+"/company/INTC/debate");
 await p.getByRole("heading",{name:"Bull vs. Bear debate"}).waitFor();
-assert.equal(await p.getByRole("button",{name:/Run AI analysis|Run AI debate|Retry AI analysis|Retry AI debate|Re-run AI analysis|Re-run AI debate/}).count(),0);
+assert.equal(await p.getByRole("button",{name:/(Run|Retry|Re-run) AI debate/}).count(),0);
 assert.match(await p.locator(".debate-control-bar").innerText(),/authenticated/i);
 console.log("Browser local free-only debate mock, expanded AAPL evidence on desktop and mobile, cache, and auth-mode button guard passed");
+// Exercise the actual paid loopback entry point, using only the mock above.
+Object.assign(process.env, {
+  LOCAL_FREE_AI:"false", LOCAL_PAID_AI:"true", LLM_FREE_ONLY:"false", LLM_ALLOW_PAID:"true",
+  LLM_FALLBACK_PROVIDERS:"", OPENAI_API_KEY:"browser-test",
+  LLM_BULL_PROVIDER:"openai", LLM_BULL_MODEL:"gpt-4o-mini-2024-07-18",
+  LLM_BEAR_PROVIDER:"openai", LLM_BEAR_MODEL:"gpt-4o-mini-2024-07-18",
+  LLM_JUDGE_PROVIDER:"openai", LLM_JUDGE_MODEL:"gpt-4o-2024-08-06",
+});
+const beforePaid=debateAttempts.length;
+await p.goto(url+"/company/NVDA/debate");
+const paidButton=p.getByRole("button",{name:"Run AI debate (paid)",exact:true});
+await paidButton.waitFor({timeout:5000});
+assert.match(await p.locator(".debate-control-bar").innerText(),/may charge your configured provider accounts/);
+assert.equal(debateAttempts.length,beforePaid);
+await paidButton.click();
+await p.locator(".debate-mode-badge").filter({hasText:"Verified AI Debate"}).waitFor({timeout:5000});
+assert.deepEqual(debateAttempts.slice(beforePaid),["gpt-4o-mini-2024-07-18","gpt-4o-mini-2024-07-18","gpt-4o-2024-08-06"]);
+await p.reload();
+await p.locator(".debate-mode-badge").filter({hasText:"Verified AI Debate"}).waitFor({timeout:5000});
+assert.equal(await paidButton.count(),0);
+assert.equal(debateAttempts.length,beforePaid+3);
+console.log("Mocked paid loopback warning, explicit run and cache passed");
 assert.deepEqual(errors,[]);
 } finally {
   await browser?.close();

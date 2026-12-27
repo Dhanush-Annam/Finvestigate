@@ -27,6 +27,7 @@ import type { Investigation } from "../../types/index.js";
 import {
   debateReady,
   freeOnly,
+  privateDebatePlan,
   modelIdentity,
   matchesReportedModel,
   exactBearFailover,
@@ -81,7 +82,8 @@ export interface DebateOptions {
   deadline?: number;
   /** Callback for progress updates across stages. */
   onStageChange?: (stage: DebateStageName, message: string) => void;
-  /** Optional strict single-route pinning for durable public free-tier mode (disables all fallbacks). */
+  privateGrant?: DispatchOptions["privateGrant"];
+  /** Pin one route per reserved stage. */
   pinnedRoutes?: Record<DebateStageName, Route>;
   /** Optional single pinned backup route for Bear when primary Bear hits a transient error. */
   bearFallbackRoute?: Route;
@@ -177,9 +179,9 @@ function safeStats(stats?: DebateCallStatsInternal): DebateCallStats | undefined
 function safeProviderReason(code?: string): string {
   switch (code) {
     case "free_only_required":
-      return "AI debate failed closed because LLM_FREE_ONLY is disabled. Paid routes are blocked.";
+      return "This server does not allow the configured models.";
     case "disabled":
-      return "No eligible free-only routes are configured for Bull, Bear, and Judge on this server.";
+      return "No eligible routes are configured for Bull, Bear, and Judge on this server.";
     case "timeout":
       return "The configured model timed out before completing this stage.";
     case "quota":
@@ -2321,6 +2323,7 @@ export async function generateStructuredAIDebate(
     const dispatchOptions: DispatchOptions | undefined =
       pinnedRoute || options.stageBudgets || options.maxTokensCap || options.dispatchGuard
         ? {
+            privateGrant: options.privateGrant,
             ...(pinnedRoute ? { pinnedRoute } : {}),
             ...(sb.maxOutputTokens > 0 ? { maxTokensCap: sb.maxOutputTokens } : {}),
             maxPromptBytes: sb.maxPromptBytes,
@@ -2340,19 +2343,21 @@ export async function generateStructuredAIDebate(
   };
   const isMock = options.isMock === true;
 
-  // Fail closed on the real server route unless free-only routing is active
-  // and Bull, Bear, and Judge each have eligible free-only routes.
   if (!options.caller) {
-    if (!freeOnly()) {
+    const permitted = options.privateGrant
+      ? options.pinnedRoutes && !options.bearFallbackRoute && options.dispatchGuard &&
+        options.stageBudgets && privateDebatePlan(options.privateGrant.mode)
+      : freeOnly();
+    if (!permitted) {
       return buildDeterministicDebate(snapshot, {
         status: "unavailable",
-        label: "AI Blocked · Free-Only Policy Required",
-        notice: "AI debate failed closed because LLM_FREE_ONLY is disabled. Paid routes are blocked; showing deterministic evidence comparison from saved filings.",
+        label: "AI debate unavailable",
+        notice: "AI debate is unavailable. Showing the rule-based comparison from saved filings.",
         missingEvidence,
         stages: {
           bull: { state: "failed", code: "free_only_required", reason: safeProviderReason("free_only_required"), claimCount: 0 },
-          bear: { state: "skipped", code: "skipped", reason: "Skipped because free-only policy check failed.", claimCount: 0 },
-          judge: { state: "skipped", code: "skipped", reason: "Skipped because free-only policy check failed.", claimCount: 0 },
+          bear: { state: "skipped", code: "skipped", reason: "Skipped because the server blocked model access.", claimCount: 0 },
+          judge: { state: "skipped", code: "skipped", reason: "Skipped because the server blocked model access.", claimCount: 0 },
         },
       });
     }
@@ -2360,12 +2365,12 @@ export async function generateStructuredAIDebate(
       return buildDeterministicDebate(snapshot, {
         status: "fallback",
         label: "Deterministic Evidence Comparison (AI Not Configured)",
-        notice: "No eligible free-only routes are configured for Bull, Bear, and Judge. Showing deterministic evidence comparison from saved filings.",
+        notice: "No eligible routes are configured for Bull, Bear, and Judge. Showing deterministic evidence comparison from saved filings.",
         missingEvidence,
         stages: {
           bull: { state: "failed", code: "disabled", reason: safeProviderReason("disabled"), claimCount: 0 },
-          bear: { state: "skipped", code: "skipped", reason: "Skipped because Stage 1 (Bull) has no eligible free-only route.", claimCount: 0 },
-          judge: { state: "skipped", code: "skipped", reason: "Skipped because Stage 1 (Bull) has no eligible free-only route.", claimCount: 0 },
+          bear: { state: "skipped", code: "skipped", reason: "Skipped because Stage 1 (Bull) has no eligible route.", claimCount: 0 },
+          judge: { state: "skipped", code: "skipped", reason: "Skipped because Stage 1 (Bull) has no eligible route.", claimCount: 0 },
         },
       });
     }
@@ -2509,7 +2514,7 @@ export async function generateStructuredAIDebate(
           : "AI Unavailable · Deterministic Fallback Displayed",
       notice:
         code === "disabled"
-          ? "No eligible free-only AI model is configured. Showing deterministic evidence comparison from saved filings."
+          ? "No eligible AI model is configured. Showing deterministic evidence comparison from saved filings."
           : `Stage 1 (Bull) could not complete (${safeProviderReason(code)}). Showing deterministic fallback — not AI output.`,
       missingEvidence,
       stages: {

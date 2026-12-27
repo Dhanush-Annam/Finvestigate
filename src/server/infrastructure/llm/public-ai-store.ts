@@ -5,8 +5,9 @@ import type { Investigation } from "../../types/index.js";
 import { FORMULA_VERSION, SOURCE_VERSION } from "../db/publication.js";
 import { classifyTransientBearFallback, STAGE_MAX_PROMPT_BYTES, verifyCanonicalDebateResponse, type DebateStageBudget } from "./debate-pipeline.js";
 import { modelLimits } from "./free-quota.js";
-import { exactBearFailover, matchesReportedModel, freeOnly, modelIdentity, publicDebatePlan, type PinnedPublicRoute } from "./provider.js";
+import { exactBearFailover, matchesReportedModel, freeOnly, modelIdentity, publicDebatePlan, privateDebatePlan, type PrivateMode, type MeteredRoute } from "./provider.js";
 
+const PRIVATE_POLICY_VERSION = "private-paid-pinned-v1";
 export const PUBLIC_CACHE_SCHEMA_VERSION = "public-debate-cache-v1";
 export const PUBLIC_DEBATE_PROMPT_VERSION = "opaque-id-3stage-v2";
 export const PUBLIC_DEBATE_POLICY_VERSION = "public-free-strict-v2";
@@ -46,10 +47,10 @@ export interface PublicAIConfig {
   };
   leaseMs: number;
   routes: {
-    bull: PinnedPublicRoute;
-    bear: PinnedPublicRoute;
-    bearFallback?: PinnedPublicRoute;
-    judge: PinnedPublicRoute;
+    bull: MeteredRoute;
+    bear: MeteredRoute;
+    bearFallback?: MeteredRoute;
+    judge: MeteredRoute;
   };
 }
 
@@ -80,22 +81,36 @@ function parseBoundedInt(
  * Strictly validates server-side opt-in configuration for public free-tier AI debate.
  * - Default OFF unless PUBLIC_FREE_AI_DEBATE === "true".
  * - Fails closed on any invalid/out-of-range numeric bound.
- * - Fails closed unless LLM_FREE_ONLY !== "false".
+ * - Requires a valid free policy with no private paid opt-ins.
  * - Requires exactly ONE confirmed free-tier model with finite known limits per stage
  *   (no unbounded OpenRouter :free, no fallback chains) and a distinct Judge model.
  */
 export function parsePublicAIConfig(env: NodeJS.ProcessEnv = process.env): PublicAIConfigResult {
   if (env.PUBLIC_FREE_AI_DEBATE?.trim() !== "true") {
-    return { ok: false, code: "disabled", reason: "Public AI analysis is turned off on this server." };
+    return { ok: false, code: "disabled", reason: "Public AI debate is turned off on this server." };
   }
-  if (!freeOnly()) {
+  if (!freeOnly(env)) {
     return {
       ok: false,
       code: "free_only_required",
-      reason: "Public AI analysis failed closed because free-only routing is required.",
+      reason: "Public AI debate is unavailable. This demo accepts only approved free models.",
     };
   }
 
+  const plan = publicDebatePlan();
+  if (!plan.ok) return { ok: false, code: "routes_unavailable", reason: plan.reason };
+  return boundedConfig(env, plan);
+}
+
+export function parsePrivateAIConfig(mode: PrivateMode): PublicAIConfigResult {
+  const plan = privateDebatePlan(mode);
+  if (!plan) return { ok: false, code: "routes_unavailable", reason: "Private AI debate is unavailable. Check the server configuration." };
+  return boundedConfig(process.env, plan);
+}
+
+// Both policies reserve the same durable counters. Switching policy or model
+// must not reset the operator's global daily or concurrency ceiling.
+function boundedConfig(env: NodeJS.ProcessEnv, plan: PublicAIConfig["routes"]): PublicAIConfigResult {
   const globalDaily = parseBoundedInt(env.PUBLIC_AI_GLOBAL_DAILY_RUNS, 20, 1, 100, "PUBLIC_AI_GLOBAL_DAILY_RUNS");
   if (!globalDaily.ok) return { ok: false, code: "invalid_config", reason: globalDaily.reason };
 
@@ -139,11 +154,6 @@ export function parsePublicAIConfig(env: NodeJS.ProcessEnv = process.env): Publi
     perClientDailyRuns = clientCap.value;
   }
 
-  const plan = publicDebatePlan();
-  if (!plan.ok) {
-    return { ok: false, code: "routes_unavailable", reason: plan.reason };
-  }
-
   if (plan.bearFallback && globalDaily.value > 20) {
     return { ok: false, code: "invalid_config", reason: "Bear failover supports at most 20 public runs per day." };
   }
@@ -174,7 +184,7 @@ export function parsePublicAIConfig(env: NodeJS.ProcessEnv = process.env): Publi
   };
 
   // Validate per-stage and combined (shared model/provider) upper-bound request & token budgets.
-  const entries: Array<{ route: PinnedPublicRoute; budget: StageBudget }> = [
+  const entries: Array<{ route: MeteredRoute; budget: StageBudget }> = [
     { route: plan.bull, budget: stageBudgets.bull },
     { route: plan.bear, budget: stageBudgets.bear },
     ...(plan.bearFallback && stageBudgets.bearFallback
@@ -182,8 +192,8 @@ export function parsePublicAIConfig(env: NodeJS.ProcessEnv = process.env): Publi
       : []),
     { route: plan.judge, budget: stageBudgets.judge },
   ];
-  const modelTotals = new Map<string, { reqs: number; tokens: number; route: PinnedPublicRoute }>();
-  const providerTotals = new Map<string, { reqs: number; tokens: number; route: PinnedPublicRoute }>();
+  const modelTotals = new Map<string, { reqs: number; tokens: number; route: MeteredRoute }>();
+  const providerTotals = new Map<string, { reqs: number; tokens: number; route: MeteredRoute }>();
   for (const { route, budget } of entries) {
     const est = budget.estimatedTokens;
     const mk = `${route.provider}/${route.model}`;
@@ -276,7 +286,7 @@ export interface DebateCacheFingerprint {
   schemaVersion: string;
   company: string;
   runId: string;
-  routeMode: "public_free";
+  routeMode: "public_free" | PrivateMode;
   promptVersion: string;
   policyVersion: string;
   formulaVersion: string;
@@ -298,14 +308,15 @@ export function buildDebateFingerprint(
   },
   formulaVersion = FORMULA_VERSION,
   sourceVersion = SOURCE_VERSION,
+  privateMode?: PrivateMode,
 ): DebateCacheFingerprint {
   return {
     schemaVersion: PUBLIC_CACHE_SCHEMA_VERSION,
     company: company.toUpperCase(),
     runId,
-    routeMode: "public_free",
+    routeMode: privateMode ?? "public_free",
     promptVersion: PUBLIC_DEBATE_PROMPT_VERSION,
-    policyVersion: PUBLIC_DEBATE_POLICY_VERSION,
+    policyVersion: privateMode ? PRIVATE_POLICY_VERSION : PUBLIC_DEBATE_POLICY_VERSION,
     formulaVersion,
     sourceVersion,
     bullRoute: `${routes.bull.provider}/${routes.bull.model}`,
@@ -382,7 +393,13 @@ function isAllowlistedPublicRouteId(route: string): boolean {
   return Boolean(modelLimits(parts.provider, parts.model));
 }
 
+const PrivateFingerprintSchema = DebateCacheFingerprintSchema.extend({
+  routeMode: z.enum(["paid_local", "paid_authenticated"]),
+  bearFallbackRoute: z.never().optional(),
+});
+
 export interface VerifyCachedDebateContext {
+  privateMode?: PrivateMode;
   fingerprintJson?: string | null;
   cacheKey?: string | null;
   expectedRoutes?: {
@@ -402,10 +419,7 @@ export interface VerifyCachedDebateContext {
 export function verifyDebateFingerprint(
   fingerprintJson: string | null | undefined,
   report: Investigation,
-  options?: {
-    cacheKey?: string | null;
-    expectedRoutes?: VerifyCachedDebateContext["expectedRoutes"];
-  },
+  options?: VerifyCachedDebateContext,
 ): DebateCacheFingerprint | null {
   if (!fingerprintJson || !report.runId) return null;
   let parsedRaw: unknown;
@@ -414,7 +428,16 @@ export function verifyDebateFingerprint(
   } catch {
     return null;
   }
-  const checked = DebateCacheFingerprintSchema.safeParse(parsedRaw);
+  // A persisted row cannot choose its own validation policy. Public and
+  // disabled-mode reads always use the original public-only schema.
+  const mode = options?.privateMode;
+  if (mode) {
+    const current = privateDebatePlan(mode);
+    if (!options.expectedRoutes || !options.cacheKey || !current) return null;
+    const expected = buildDebateFingerprint(report.company, report.runId, current, undefined, undefined, mode);
+    if (computePublicDebateCacheKey(expected) !== options.cacheKey) return null;
+  }
+  const checked = (mode ? PrivateFingerprintSchema : DebateCacheFingerprintSchema).safeParse(parsedRaw);
   if (!checked.success) return null;
   const fp = checked.data;
 
@@ -433,12 +456,13 @@ export function verifyDebateFingerprint(
   if (
     fp.schemaVersion !== PUBLIC_CACHE_SCHEMA_VERSION ||
     fp.promptVersion !== PUBLIC_DEBATE_PROMPT_VERSION ||
-    fp.policyVersion !== PUBLIC_DEBATE_POLICY_VERSION ||
+    fp.routeMode !== (mode ?? "public_free") ||
+    fp.policyVersion !== (mode ? PRIVATE_POLICY_VERSION : PUBLIC_DEBATE_POLICY_VERSION) ||
     fp.formulaVersion !== FORMULA_VERSION ||
     fp.sourceVersion !== SOURCE_VERSION ||
     fp.company !== report.company.toUpperCase() ||
     fp.runId !== report.runId ||
-    ![fp.bullRoute, fp.bearRoute, fp.judgeRoute].every(isAllowlistedPublicRouteId) ||
+    (!mode && ![fp.bullRoute, fp.bearRoute, fp.judgeRoute].every(isAllowlistedPublicRouteId)) ||
     !bullId || !bearId || !judgeId ||
     fp.bullRoute === fp.judgeRoute ||
     fp.bearRoute === fp.judgeRoute ||
@@ -507,6 +531,7 @@ export function verifyCachedDebate(
     verifiedFp = verifyDebateFingerprint(context.fingerprintJson, report, {
       cacheKey: context.cacheKey,
       expectedRoutes: context.expectedRoutes,
+      privateMode: context.privateMode,
     });
     if (!verifiedFp) return null;
   }
@@ -674,7 +699,7 @@ export interface PublicAIStore {
  * to ensure exact multi-stage reservation semantics (including when two stages share a model).
  */
 export function buildStageLimitsFromConfig(config: PublicAIConfig): PublicStageLimit[] {
-  const toLimit = (route: PinnedPublicRoute, budget: StageBudget): PublicStageLimit => ({
+  const toLimit = (route: MeteredRoute, budget: StageBudget): PublicStageLimit => ({
     modelKey: `${route.provider}/${route.model}`,
     dailyRequestCap: Math.min(config.perModelDailyRequests, route.limits.rpd),
     minuteRequestCap: Math.min(config.perModelMinuteRequests, route.limits.rpm),

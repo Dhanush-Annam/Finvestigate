@@ -165,6 +165,7 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
     };
   }, [endpoint, reloadToken]);
 
+  const paidLocal = debate?.aiStatus?.mode === "local_preview" && debate.aiStatus.freeOnly === false;
   async function runAIDebate() {
     if (!endpoint || running) return;
     const controller = new AbortController();
@@ -174,7 +175,10 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
     try {
       const res = await fetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(paidLocal ? { "X-Confirm-Paid-Debate": "true" } : {}),
+        },
         body: "{}",
         signal: controller.signal,
       });
@@ -425,7 +429,7 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
     canRunFromBrowser &&
     publicState !== "running" &&
     publicState !== "budget_reached" &&
-    !(isPublicFree && debate.status === "complete" && debate.mode === "ai_verified");
+    !((isPublicFree || paidLocal) && debate.status === "complete" && debate.mode === "ai_verified");
   const isAuthenticatedMode = aiStatus?.mode === "authenticated";
   const isMockPreview = debate.mode === "ai_mock_verified";
   const isInterpretation =
@@ -614,7 +618,10 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
               </p>
             )}
             {running && (
-              <p role="status" className="debate-notice-sub">Optional AI analysis can take up to 90 seconds. You can keep reading the filing-backed comparison.</p>
+              <p role="status" className="debate-notice-sub">An AI debate can take up to 90 seconds. You can keep reading the filing-backed comparison.</p>
+            )}
+            {paidLocal && showRunButton && (
+              <p className="debate-notice-sub">This run may charge your configured provider accounts.</p>
             )}
             {aiStatus?.budgetNote && (
               <p className="debate-notice-sub">{aiStatus.budgetNote}</p>
@@ -622,16 +629,12 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
             {!canRunFromBrowser && !(publicState === "budget_reached" && aiStatus?.budgetNote) && (
               <p className="debate-notice-sub">
                 {publicState === "budget_reached"
-                  ? "The shared daily free limit has been reached. The filing-backed comparison remains ready to read."
+                  ? "The AI debate limit has been reached. The filing-backed comparison remains ready to read."
                   : publicState === "running"
-                    ? `AI analysis is already running${aiStatus?.retryAfterSeconds ? ` — try again in about ${aiStatus.retryAfterSeconds}s.` : "."}`
-                    : isAuthenticatedMode
-                      ? aiStatus?.enabled
-                        ? "Server-to-server authenticated mode is active. Browser runs are disabled."
-                        : aiStatus?.reason || "Authenticated mode is blocked by free-only routing or missing eligible routes."
-                      : aiStatus && !aiStatus.freeOnly
-                        ? "Paid AI routes are blocked on this server; free-only policy is required."
-                        : "Works without AI. Optional public AI analysis stays off until configured."}
+                    ? `AI debate is already running${aiStatus?.retryAfterSeconds ? ` — try again in about ${aiStatus.retryAfterSeconds}s.` : "."}`
+                    : isAuthenticatedMode && aiStatus?.enabled
+                      ? "Only authenticated servers can start a debate."
+                      : "You can explore the evidence without AI."}
               </p>
             )}
           </div>
@@ -645,12 +648,13 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
               onClick={runAIDebate}
             >
               {running
-                ? "Running AI analysis…"
+                ? "Running AI debate…"
+                : paidLocal ? "Run AI debate (paid)"
                 : debate.status === "complete"
-                  ? "Re-run AI analysis"
+                  ? "Re-run AI debate"
                   : debate.status === "fallback"
-                    ? "Run AI analysis"
-                    : "Retry AI analysis"}
+                    ? "Run AI debate"
+                    : "Retry AI debate"}
             </button>
             {running && (
               <button

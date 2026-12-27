@@ -293,7 +293,7 @@ export class SqliteAdapter implements InvestigationRepository, PublicAIStore {
   async readLatestPublicDebateCacheForRun(company: string, runId: string): Promise<string | null> {
     const row = this.db
       .prepare(
-        "SELECT response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? ORDER BY updated_at DESC LIMIT 1",
+        "SELECT response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? AND CASE WHEN json_valid(fingerprint_json) THEN json_extract(fingerprint_json, '$.routeMode') END = 'public_free' ORDER BY updated_at DESC LIMIT 1",
       )
       .get(company.toUpperCase(), runId) as { response_json?: unknown } | undefined;
     return typeof row?.response_json === "string" ? row.response_json : null;
@@ -307,7 +307,7 @@ export class SqliteAdapter implements InvestigationRepository, PublicAIStore {
     const safeLimit = Math.max(1, Math.min(25, Math.floor(limit)));
     const rows = this.db
       .prepare(
-        "SELECT cache_key, fingerprint_json, response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? ORDER BY updated_at DESC LIMIT ?",
+        "SELECT cache_key, fingerprint_json, response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? AND CASE WHEN json_valid(fingerprint_json) THEN json_extract(fingerprint_json, '$.routeMode') END = 'public_free' ORDER BY updated_at DESC LIMIT ?",
       )
       .all(company.toUpperCase(), runId, safeLimit) as Array<{
       cache_key?: unknown;

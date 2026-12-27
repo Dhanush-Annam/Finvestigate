@@ -11,8 +11,9 @@ import { generateVerifiedBrief } from "../../src/server/infrastructure/llm/orche
 let cases: Fixture[];
 beforeAll(async () => { cases = await fixtures(); });
 beforeEach(() => {
-  // Non-free adapter contracts are exercised against a mocked transport only.
-  vi.stubEnv("LLM_FREE_ONLY","false");
+  vi.stubEnv("LLM_FREE_ONLY","true");
+  vi.stubEnv("GEMINI_FREE_TIER","true");
+  vi.stubEnv("GROQ_FREE_TIER","true");
   for (const p of providers) {
     vi.stubEnv(p.toUpperCase()+"_API_KEY","test-"+p);
     vi.stubEnv(p.toUpperCase()+"_MODEL","");
@@ -35,18 +36,27 @@ function reply(data:unknown) {
 }
 
 it.each([
-  ["openai","https://api.openai.com/v1"],
   ["gemini","https://generativelanguage.googleapis.com/v1beta/openai"],
   ["groq","https://api.groq.com/openai/v1"],
   ["openrouter","https://openrouter.ai/api/v1"],
 ] as const)("routes %s to its own endpoint with verified output",async (provider,base) => {
   vi.mocked(fetch).mockResolvedValueOnce(reply({claims:[answers(cases[0])[0]]}));
-  const result = await generateVerifiedBrief(cases[0].report,provider);
+  // The full filing is larger than Groq's conservative 8k request ceiling.
+  const report = cases[0].report;
+  const result = await generateVerifiedBrief(provider === "groq"
+    ? {...report, facts: report.facts.filter(f => f.metric === "revenue"), calculations: []}
+    : report, provider);
   expect(result).toMatchObject({pass:true,stats:{provider,actualModel:"actual",totalTokens:26}});
   expect(fetch).toHaveBeenCalledWith(base+"/chat/completions",expect.objectContaining({
     redirect:"error",headers:expect.objectContaining({Authorization:"Bearer test-"+provider}),
   }));
   expect(JSON.stringify(result)).not.toContain("test-");
+});
+
+it("blocks direct OpenAI briefs even when a script disables the free-only flag",async () => {
+  vi.stubEnv("LLM_FREE_ONLY","false");
+  expect(await generateVerifiedBrief(cases[0].report,"openai")).toMatchObject({pass:false,code:"disabled"});
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("does not substitute another account for a missing or unknown provider",async () => {
@@ -60,7 +70,7 @@ it("does not substitute another account for a missing or unknown provider",async
 
 it.each([[401,"auth"],[429,"quota"],[500,"http"]] as const)("isolates HTTP %s without leaking response text", async (status,error) => {
   vi.mocked(fetch).mockResolvedValueOnce(new Response("sensitive content",{status}));
-  const result = await requestJSON("groq","system","input");
+  const result = await requestJSON("openrouter","system","input",1000,"test/errors:free");
   expect(result.error).toBe(error);
   expect(JSON.stringify(result)).not.toContain("sensitive");
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -70,7 +80,7 @@ it("cancels the HTTP request at the deadline",async () => {
   vi.mocked(fetch).mockImplementationOnce((_,init) => new Promise((_,reject) => {
     init!.signal!.addEventListener("abort",()=>reject(Error("aborted")));
   }));
-  expect((await requestJSON("openrouter","system","input",10)).error).toBe("timeout");
+  expect((await requestJSON("openrouter","system","input",10,"test/timeout:free")).error).toBe("timeout");
 });
 
 it("withholds invalid responses and fabricated amounts",async () => {
@@ -94,7 +104,7 @@ it("scores supported questions and missing evidence separately",async () => {
 
 it("never awards an abstention for a failed request and stops on quota",async () => {
   vi.mocked(fetch).mockResolvedValueOnce(new Response(null,{status:429}));
-  const result = await runProvider("groq",cases);
+  const result = await runProvider("openrouter",cases);
   expect(result.summary).toMatchObject({requests:1,errors:1,abstained:0,precision:null,complete:0});
 });
 
@@ -104,7 +114,7 @@ it("requires opt-in and authentication, validates the provider and returns only 
   const { server, port } = await listenOnFetchSafeServer(() => app.listen(0, "127.0.0.1"));
   try {
     const url = "http://127.0.0.1:"+port+"/api/investigations/NVDA/versions/filing-v4-NVDA/brief";
-    const post = (token:string,provider="groq") => localFetch(url,{
+    const post = (token:string,provider="gemini") => localFetch(url,{
       method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
       body:JSON.stringify({provider}),
     });
@@ -123,7 +133,7 @@ it("requires opt-in and authentication, validates the provider and returns only 
       .mockResolvedValueOnce(reply({claims:[{...claim,runId:"wrong"}]}));
     const result = await post("test");
     expect(result.status).toBe(200);
-    expect(await result.json()).toMatchObject({pass:true,stats:{provider:"groq"},runId:claim.runId});
+    expect(await result.json()).toMatchObject({pass:true,stats:{provider:"gemini"},runId:claim.runId});
     const rejected = await post("test");
     expect(rejected.status).toBe(422);
     expect(await rejected.json()).not.toHaveProperty("claims");

@@ -476,7 +476,7 @@ describe("Public browser AI HTTP route (offline mocks only, zero live LLM calls)
       });
       expect(extraField.status).toBe(400);
 
-      // GET eligible state shows Run AI analysis readiness with no secrets leaked
+      // GET eligible state shows Run AI debate readiness with no secrets leaked
       const eligibleGet = await (await originalFetch(base)).json();
       expect(eligibleGet.aiStatus.mode).toBe("public_free");
       expect(eligibleGet.aiStatus.publicState).toBe("eligible");
@@ -811,7 +811,7 @@ describe("Vercel same-origin browser guard regression tests (no live network)", 
         "X-Forwarded-Proto": "https",
       });
       expect(wrongHost.status).toBe(403);
-      expect(wrongHost.body.error).toBe("Cross-origin AI analysis requests are blocked.");
+      expect(wrongHost.body.error).toBe("Cross-origin AI debate requests are blocked.");
 
       // Evil origin denied by CORS middleware (first layer) AND directly by origin guard (second layer)
       const spoofedForwardedHost = await rawJsonPost(port, path, {
@@ -847,7 +847,7 @@ describe("Vercel same-origin browser guard regression tests (no live network)", 
         "Sec-Fetch-Site": "cross-site",
       });
       expect(crossSite.status).toBe(403);
-      expect(crossSite.body.error).toBe("Cross-site AI analysis requests are blocked.");
+      expect(crossSite.body.error).toBe("Cross-site AI debate requests are blocked.");
 
       const missingOrigin = await rawJsonPost(port, path, { Host: previewHost });
       expect(missingOrigin.status).toBe(403);
@@ -866,7 +866,7 @@ describe("Vercel same-origin browser guard regression tests (no live network)", 
         Origin: "http://127.0.0.1:3000",
       });
       expect(loopbackOnVercel.status).toBe(403);
-      expect(loopbackOnVercel.body.error).toBe("Cross-origin AI analysis requests are blocked.");
+      expect(loopbackOnVercel.body.error).toBe("Cross-origin AI debate requests are blocked.");
 
       // 3. Direct unit checks on isAllowedSameOriginBrowserRequest (independent of CORS middleware)
       const makeReq = (protocol: string, headers: Record<string, string>) => ({
@@ -886,27 +886,27 @@ describe("Vercel same-origin browser guard regression tests (no live network)", 
         isAllowedSameOriginBrowserRequest(
           makeReq("http", { Host: previewHost, Origin: `http://${previewHost}`, "X-Forwarded-Proto": "http" }) as any,
         ),
-      ).toEqual({ ok: false, status: 403, error: "Cross-origin AI analysis requests are blocked." });
+      ).toEqual({ ok: false, status: 403, error: "Cross-origin AI debate requests are blocked." });
       expect(
         isAllowedSameOriginBrowserRequest(
           makeReq("http", { Host: previewHost, Origin: "https://evil.example", "X-Forwarded-Host": "evil.example" }) as any,
         ),
-      ).toEqual({ ok: false, status: 403, error: "Cross-origin AI analysis requests are blocked." });
+      ).toEqual({ ok: false, status: 403, error: "Cross-origin AI debate requests are blocked." });
       expect(
         isAllowedSameOriginBrowserRequest(
           makeReq("http", { Host: "evil.example", Origin: "https://evil.example", "X-Forwarded-Host": previewHost }) as any,
         ),
-      ).toEqual({ ok: false, status: 403, error: "Origin is not allowed for AI analysis." });
+      ).toEqual({ ok: false, status: 403, error: "Origin is not allowed for AI debate." });
       expect(
         isAllowedSameOriginBrowserRequest(
           makeReq("http", { Host: "other-project.example.com", Origin: "https://other-project.example.com" }) as any,
         ),
-      ).toEqual({ ok: false, status: 403, error: "Origin is not allowed for AI analysis." });
+      ).toEqual({ ok: false, status: 403, error: "Origin is not allowed for AI debate." });
       expect(
         isAllowedSameOriginBrowserRequest(
           makeReq("http", { Host: "127.0.0.1:3000", Origin: "http://127.0.0.1:3000" }) as any,
         ),
-      ).toEqual({ ok: false, status: 403, error: "Cross-origin AI analysis requests are blocked." });
+      ).toEqual({ ok: false, status: 403, error: "Cross-origin AI debate requests are blocked." });
 
       // Wildcard in ALLOWED_ORIGINS must never satisfy same-origin guard on Vercel
       vi.stubEnv("ALLOWED_ORIGINS", "*");
@@ -914,7 +914,7 @@ describe("Vercel same-origin browser guard regression tests (no live network)", 
         isAllowedSameOriginBrowserRequest(
           makeReq("http", { Host: "other-project.example.com", Origin: "https://other-project.example.com" }) as any,
         ),
-      ).toEqual({ ok: false, status: 403, error: "Origin is not allowed for AI analysis." });
+      ).toEqual({ ok: false, status: 403, error: "Origin is not allowed for AI debate." });
       vi.stubEnv("ALLOWED_ORIGINS", "");
 
       // 4. Local loopback HTTP still succeeds when VERCEL is unset
@@ -952,7 +952,7 @@ describe("Vercel same-origin browser guard regression tests (no live network)", 
         isAllowedSameOriginBrowserRequest(
           makeReq("http", { Host: "selfhost.example", Origin: "https://selfhost.example", "X-Forwarded-Proto": "https" }) as any,
         ),
-      ).toEqual({ ok: false, status: 403, error: "Cross-origin AI analysis requests are blocked." });
+      ).toEqual({ ok: false, status: 403, error: "Cross-origin AI debate requests are blocked." });
     } finally {
       server.close();
       await db.close();

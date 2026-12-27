@@ -88,7 +88,7 @@ it("requires distinct reported identities and never retries a valid negative ver
   expect(providerStatus().recent.at(-2)?.outcome).toBe("disabled");
 });
 
-it("blocks remote Ollama models, sends no key and uses a separate compatible key on loopback",async()=>{
+it("blocks remote Ollama models, sends no key and refuses direct custom gateway calls",async()=>{
   let remote=true;
   const calls:{url?:string;auth?:string}[]=[];
   const { server, port } = await listenOnFetchSafeServer(() =>
@@ -119,8 +119,8 @@ it("blocks remote Ollama models, sends no key and uses a separate compatible key
     vi.stubEnv("COMPATIBLE_API_KEY","dedicated");
     vi.stubEnv("OPENAI_API_KEY","different");
     vi.stubEnv("LLM_FALLBACK_PROVIDERS","");
-    expect((await routedJSON("brief","s","i")).data).toEqual({ok:true});
-    expect(calls.at(-1)).toEqual({url:"/v1/chat/completions",auth:"Bearer dedicated"});
+    expect((await routedJSON("brief","s","i")).error).toBe("disabled");
+    expect(calls).toHaveLength(3);
   }finally{server.close();server.closeAllConnections();}
 });
 

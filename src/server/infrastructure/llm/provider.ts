@@ -1,3 +1,4 @@
+import {validPrivateGrant, type PrivateGrant} from "./private-access.js";
 import {confirmedFreeModel,FreeQuota,modelLimits,providerLimits,type Limits} from "./free-quota.js";
 import { readFileSync, existsSync } from "fs";
 import { resolve } from "path";
@@ -74,13 +75,40 @@ function endpoint(p:Provider) {
     return url.href.replace(/\/+$/,"");
   } catch {return "";}
 }
-export function freeOnly(){loadEnvFile();return env("LLM_FREE_ONLY")!=="false";}
+// Legacy installs with no policy flags stay free. A malformed or half-enabled
+// paid configuration authorizes neither policy, including on non-debate calls.
+function off(name: string, config = process.env) {
+  return config[name] === undefined || config[name] === "false";
+}
+export function freeOnly(config = process.env) {
+  loadEnvFile();
+  return (config.LLM_FREE_ONLY ?? "true") === "true" &&
+    off("LLM_ALLOW_PAID", config) && off("LOCAL_PAID_AI", config);
+}
+
+export type PrivateMode = "paid_local" | "paid_authenticated";
+export function privateMode(): PrivateMode | undefined {
+  loadEnvFile();
+  const primary = selectedProvider();
+  const timeout = env("LLM_ATTEMPT_TIMEOUT_MS");
+  if (timeout && (!/^\d+$/.test(timeout) || !Number.isSafeInteger(Number(timeout)) || Number(timeout) < 1)) return;
+  if (process.env.LLM_FREE_ONLY !== "false" || process.env.LLM_ALLOW_PAID !== "true" ||
+      !off("PUBLIC_FREE_AI_DEBATE") || !off("LOCAL_FREE_AI") || !off("LLM_OFFLINE") ||
+      env("VERCEL") || env("VERCEL_ENV") || env("VERCEL_URL") || env("VERCEL_TARGET_ENV") ||
+      primary === "ollama" || !primary ||
+      env("LLM_BEAR_FALLBACK_PROVIDER") || env("LLM_BEAR_FALLBACK_MODEL") ||
+      env("LLM_FALLBACK_PROVIDERS") || env("LLM_REVIEW_FALLBACK_PROVIDERS")) return;
+  if (process.env.LOCAL_PAID_AI === "true" && process.env.HOST === "127.0.0.1" &&
+      off("ENABLE_MODEL_DEBATES") && !env("API_SECRET_KEY") && !env("TRUSTED_PROXIES")) return "paid_local";
+  if (off("LOCAL_PAID_AI") && process.env.ENABLE_MODEL_DEBATES === "true" &&
+      env("API_SECRET_KEY")) return "paid_authenticated";
+}
 function eligible(p:Provider,model:string) {
   if(!model || !endpoint(p) || !/^[a-zA-Z0-9_.~:/-]{1,160}$/.test(model)) return false;
   if((env("LLM_OFFLINE")==="true" || selectedProvider()==="ollama") && p!=="ollama") return false;
-  if(p==="ollama") return !/cloud/i.test(model);
+  if(p==="ollama") return freeOnly() && !/cloud/i.test(model);
   if(!keyFor(p)) return false;
-  if(!freeOnly()) return true;
+  if(!freeOnly()) return false;
   if(p==="groq" || p==="gemini") return confirmedFreeModel(p,model);
   return p==="openrouter" && (model==="openrouter/free" || /^[\w.~-]+\/[\w.-]+:free$/.test(model));
 }
@@ -91,8 +119,45 @@ export function providerInfo(provider: Provider) {
 export const PROMPT_FRAMING_OVERHEAD_BYTES = 128;
 export type PublicProvider = "gemini" | "groq" | "openrouter";
 export type Route={provider:Provider;model:string};
-export type PinnedPublicRoute={provider:PublicProvider;model:string;limits:Limits;providerLimits:Limits};
+export type MeteredRoute = Route & {limits: Limits; providerLimits: Limits};
+export type PinnedPublicRoute = MeteredRoute & {provider: PublicProvider};
+
+// App ceilings, not statements about a subscriber's provider plan.
+const privateLimits: Limits = {rpm: 10, rpd: 100, tpm: 100_000};
+function privatePin(stage: "BULL" | "BEAR" | "JUDGE"): MeteredRoute | null {
+  const provider = env("LLM_" + stage + "_PROVIDER");
+  const model = env("LLM_" + stage + "_MODEL");
+  if (!isProvider(provider) || !keyFor(provider) || !endpoint(provider) ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,149}$/.test(model)) return null;
+
+  // A provider marked free never gains access to paid models. OpenRouter
+  // remains zero-price only, including when mixed with private paid stages.
+  if (!off(provider.toUpperCase() + "_FREE_TIER")) {
+    if (!confirmedFreeModel(provider, model)) return null;
+  } else {
+    // Fixed first-party endpoints and concrete model IDs only. No routers,
+    // custom gateways, provider defaults, or dynamic model selection.
+    if (provider === "openai") {
+      if (endpoint(provider) !== defaults.openai[0] || !/^gpt-[a-z0-9.]+(-[a-z0-9.]+)*$/.test(model)) return null;
+    } else if (provider === "gemini") {
+      if (!/^gemini-[0-9][a-z0-9.]*(-[a-z0-9.]+)*$/.test(model)) return null;
+    } else if (provider !== "groq" || !modelLimits(provider, model)) return null;
+    if (/(?:^|-)(?:auto|latest|router)(?:-|$)/i.test(model)) return null;
+  }
+  return {provider, model, limits: modelLimits(provider, model) ?? privateLimits,
+    providerLimits: providerLimits(provider) ?? privateLimits};
+}
+
+export function privateDebatePlan(mode: PrivateMode) {
+  if (!mode || privateMode() !== mode) return null;
+  const bull = privatePin("BULL"), bear = privatePin("BEAR"), judge = privatePin("JUDGE");
+  if (!bull || !bear || !judge || [bull, bear].some(r => modelIdentity(r.model) === modelIdentity(judge.model))) return null;
+  return {bull, bear, judge};
+}
+
 export interface DispatchOptions {
+  /** Only supplied by the private debate endpoint after durable admission. */
+  privateGrant?: PrivateGrant;
   /** Exact single route to dispatch; disables all fallback chains. */
   pinnedRoute?: Route;
   /** Optional hard cap on output tokens for this call. */
@@ -352,7 +417,20 @@ export function providerStatus(){
     verification:{...verification},recent:history.slice(-50)};
 }
 
-// Explicit evaluations never substitute a different provider.
+// No credentials, flags, CLI override or bare pin grant paid dispatch by
+// themselves. Re-read operator pins and policy for every admitted stage.
+function allowedDispatch(provider: Provider, model: string, role: Role, options?: DispatchOptions) {
+  const pin = options?.pinnedRoute;
+  if (pin && (provider !== pin.provider || model !== pin.model)) return false;
+  if (options?.privateGrant) {
+    if (!validPrivateGrant(options.privateGrant) || !pin || !options.dispatchGuard || !options.maxPromptBytes || !options.maxTokensCap ||
+        (role !== "bull" && role !== "bear" && role !== "judge")) return false;
+    const expected = privateDebatePlan(options.privateGrant.mode)?.[role];
+    return expected?.provider === provider && expected.model === model;
+  }
+  return freeOnly() && eligible(provider, model) && (!pin || confirmedFreeModel(provider, model));
+}
+
 async function attempt<T>(
   provider:Provider,
   model:string,
@@ -363,19 +441,9 @@ async function attempt<T>(
   dispatchOptions?:DispatchOptions,
 ):Promise<LLMCallResult<T>>{
   const stats:LLMCallStats={provider,role,requestedModel:model,latencyMs:0};
-  if((role==="bull"||role==="bear"||role==="judge") && !freeOnly()) return {data:null,stats,error:"disabled"};
+  if (!allowedDispatch(provider, model, role, dispatchOptions)) return {data:null,stats,error:"disabled"};
   const key=keyFor(provider);
   const base=endpoint(provider);
-  if(!eligible(provider,model)) return {data:null,stats,error:"disabled"};
-  if(dispatchOptions?.pinnedRoute && (dispatchOptions.pinnedRoute.provider!==provider || dispatchOptions.pinnedRoute.model!==model)){
-    return {data:null,stats,error:"disabled"};
-  }
-  if(dispatchOptions?.pinnedRoute && (!freeOnly() || !confirmedFreeModel(provider,model))){
-    return {data:null,stats,error:"disabled"};
-  }
-  if(dispatchOptions?.pinnedRoute && provider==="openrouter" && (model==="openrouter/free" || !model.endsWith(":free"))){
-    return {data:null,stats,error:"disabled"};
-  }
   const controller = new AbortController();
   const started = performance.now();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -408,7 +476,7 @@ async function attempt<T>(
       const data=JSON.parse(reply.message?.content??"null");
       return data && typeof data==="object" && !Array.isArray(data)?{data,stats}:{data:null,stats,error:"invalid_json"};
     }
-    const metered=freeOnly() && (
+    const metered=(freeOnly() || confirmedFreeModel(provider, model)) && (
       provider==="groq" ||
       provider==="gemini" ||
       (provider==="openrouter" && Boolean(modelLimits(provider,model)))
@@ -438,6 +506,7 @@ async function attempt<T>(
       stats.causeCode="pre_dispatch_error";
       return {data:null,stats,error:"quota"};
     }
+    if (!allowedDispatch(provider, model, role, dispatchOptions)) return {data:null,stats,error:"disabled"};
     dispatched = true;
     const response = await fetch(base+"/chat/completions",{
       method:"POST", redirect:"error", signal:controller.signal,
@@ -445,7 +514,7 @@ async function attempt<T>(
       body:JSON.stringify({
         model, messages:[{role:"system",content:system},{role:"user",content:input}],
         response_format:{type:"json_object"},max_tokens:maxTokens,
-        ...(provider==="openrouter" && freeOnly() ? {
+        ...(provider==="openrouter" ? {
           ...(model.startsWith("nvidia/nemotron-3.5-lightning")?{reasoning:{enabled:false}}:{}),
           provider:{
             max_price:{prompt:0,completion:0,request:0},
@@ -540,17 +609,11 @@ export async function routedJSON<T=unknown>(
   valid?:(value:unknown)=>boolean,
   dispatchOptions?:DispatchOptions,
 ):Promise<LLMCallResult<T>> {
-  if((role==="bull"||role==="bear"||role==="judge") && !freeOnly()){
-    return {data:null,error:"disabled",stats:{role,latencyMs:0}};
-  }
   const start=performance.now();
-  const plan=dispatchOptions?.pinnedRoute
-    ? (freeOnly() &&
-       eligible(dispatchOptions.pinnedRoute.provider,dispatchOptions.pinnedRoute.model) &&
-       confirmedFreeModel(dispatchOptions.pinnedRoute.provider,dispatchOptions.pinnedRoute.model)
-        ? [dispatchOptions.pinnedRoute]
-        : [])
-    : routes(role,overrideModel).filter(r=>eligible(r.provider,r.model));
+  const pin = dispatchOptions?.pinnedRoute;
+  const plan = pin
+    ? (allowedDispatch(pin.provider, pin.model, role, dispatchOptions) ? [pin] : [])
+    : freeOnly() && !dispatchOptions?.privateGrant ? routes(role,overrideModel).filter(r=>eligible(r.provider,r.model)) : [];
   const independent=role==="review" && independentReview();
   let last:LLMCallResult<T>={data:null,error:"disabled",stats:{role,latencyMs:0}};
   let attempts=0;

@@ -218,9 +218,9 @@ function Highlights({ report }: { report: InvestigationData }) {
       if (!response.ok || !data.pass || data.runId !== report.runId) {
         fail(
           data.code === "timeout"
-            ? "The free model timed out."
+            ? "The model timed out."
             : data.code === "busy" || data.code === "quota"
-              ? "The free model is busy. Try later."
+              ? "The model is busy. Try later."
               : data.code === "unavailable"
                 ? "Too little comparable evidence for this version."
                 : data.reason === "review_rejected"

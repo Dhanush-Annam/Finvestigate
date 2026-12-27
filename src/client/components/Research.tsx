@@ -632,8 +632,8 @@ export function Home({ open }: Select) {
           <div>
             <h2>Weigh both sides with proof</h2>
             <p>
-              Reads favorable trends alongside warning signs in a structured Bull → Bear → Judge
-              view. Works immediately without AI, and adds optional AI synthesis only when enabled.
+              Compare favorable trends with warning signs in the Bull → Bear → Judge view.
+              Use the rule-based comparison or run an AI debate when available.
             </p>
           </div>
           <div>
@@ -780,7 +780,7 @@ export function Home({ open }: Select) {
           </p>
           <p>
             <CheckIcon size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-            Filing reports work with no AI required. Optional AI runs stay off unless enabled.
+            Filing reports work without AI. AI debate is optional.
           </p>
         </footer>
       </main>
