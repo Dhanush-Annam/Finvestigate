@@ -345,7 +345,7 @@ function getAllowedOrigins(): string[] {
   return allowed;
 }
 
-function isAllowedSameOriginBrowserRequest(req: express.Request): { ok: true } | { ok: false; status: 403 | 415; error: string } {
+export function isAllowedSameOriginBrowserRequest(req: express.Request): { ok: true } | { ok: false; status: 403 | 415; error: string } {
   if (!req.is("application/json")) {
     return { ok: false, status: 415, error: "AI analysis requires Content-Type: application/json." };
   }
@@ -358,13 +358,21 @@ function isAllowedSameOriginBrowserRequest(req: express.Request): { ok: true } |
   if (!origin || origin === "null" || !host) {
     return { ok: false, status: 403, error: "Same-origin browser Origin header is required." };
   }
-  const proto = req.protocol === "https" || req.protocol === "http" ? req.protocol : "http";
+  // Vercel terminates TLS at the edge while forwarding internal HTTP without trust proxy.
+  // Derive HTTPS from the trusted VERCEL runtime flag; never trust X-Forwarded-Proto/Host.
+  const isVercel = Boolean(process.env.VERCEL);
+  const proto = isVercel
+    ? "https"
+    : req.protocol === "https" || req.protocol === "http"
+      ? req.protocol
+      : "http";
   const expectedOrigin = `${proto}://${host}`;
   if (origin !== expectedOrigin) {
     return { ok: false, status: 403, error: "Cross-origin AI analysis requests are blocked." };
   }
   const allowed = getAllowedOrigins();
-  if (!allowed.includes(origin) && !origin.startsWith("http://127.0.0.1:") && !origin.startsWith("http://localhost:")) {
+  const isLoopbackOrigin = !isVercel && (origin.startsWith("http://127.0.0.1:") || origin.startsWith("http://localhost:"));
+  if (!allowed.includes(origin) && !isLoopbackOrigin) {
     return { ok: false, status: 403, error: "Origin is not allowed for AI analysis." };
   }
   return { ok: true };
@@ -373,6 +381,55 @@ function isAllowedSameOriginBrowserRequest(req: express.Request): { ok: true } |
 function publicBudgetNote(remaining: number, total: number, hasClientCap: boolean): string {
   const base = `Shared public free-tier limit: ${remaining} of ${total} runs left today (UTC). Global cap applies across all visitors.`;
   return hasClientCap ? `${base} Best-effort per-client limits may also apply.` : base;
+}
+
+const DEBATE_STAGE_ORDER = ["bull", "bear", "judge"] as const;
+type DebateStageKey = (typeof DEBATE_STAGE_ORDER)[number];
+
+function firstUnsuccessfulStage(stages: Record<DebateStageKey, { state: string }>): DebateStageKey | undefined {
+  return (
+    DEBATE_STAGE_ORDER.find((s) => stages[s].state === "failed" || stages[s].state === "rejected") ??
+    DEBATE_STAGE_ORDER.find((s) => stages[s].state !== "verified")
+  );
+}
+
+async function buildPostFailureAIStatus(
+  req: express.Request,
+  cfg: { globalDailyRuns: number; perClientDailyRuns: number | null },
+  repo: { getPublicAIState: (cacheKey: string) => Promise<{ globalDailyUsed: number }> },
+  cacheKey: string,
+  options: { httpStatus?: number; retryAfterSeconds?: number } = {},
+) {
+  const { budgetNote: _staticBudgetNote, ...base } = debateAccess(req);
+  const stateAfter = await repo.getPublicAIState(cacheKey).catch(() => null);
+  const isQuotaHttp = options.httpStatus === 429;
+  if (!stateAfter) {
+    return {
+      ...base,
+      canRunFromBrowser: false,
+      publicState: (isQuotaHttp ? "budget_reached" : "unavailable") as "budget_reached" | "unavailable",
+      ...(options.retryAfterSeconds !== undefined ? { retryAfterSeconds: options.retryAfterSeconds } : {}),
+    };
+  }
+  const remainingAfter = Math.max(0, cfg.globalDailyRuns - stateAfter.globalDailyUsed);
+  const budgetNote = publicBudgetNote(remainingAfter, cfg.globalDailyRuns, cfg.perClientDailyRuns !== null);
+  if (remainingAfter <= 0) {
+    const retryAfterSeconds = Math.max(1, Math.ceil(msUntilNextUtcDay() / 1000));
+    return {
+      ...base,
+      canRunFromBrowser: false,
+      publicState: "budget_reached" as const,
+      retryAfterSeconds,
+      budgetNote,
+    };
+  }
+  return {
+    ...base,
+    canRunFromBrowser: isQuotaHttp ? false : base.canRunFromBrowser,
+    publicState: (isQuotaHttp ? "budget_reached" : "unavailable") as "budget_reached" | "unavailable",
+    budgetNote,
+    ...(options.retryAfterSeconds !== undefined ? { retryAfterSeconds: options.retryAfterSeconds } : {}),
+  };
 }
 
 function debateAccess(req: express.Request): {
@@ -868,11 +925,15 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
             failureCode: "exception",
           })
           .catch(() => {});
+        req.log.warn({
+          event: "public_ai_exception",
+          failureCode: "exception",
+        });
         res.status(503).json({
           code: "unavailable",
           status: "unavailable",
           error: "AI analysis could not be completed. Showing the filing-backed comparison.",
-          aiStatus: { ...debateAccess(req), publicState: "unavailable" },
+          aiStatus: await buildPostFailureAIStatus(req, cfg, repo, cacheKey, { httpStatus: 503 }),
         });
         return;
       }
@@ -898,7 +959,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
             code: "unavailable",
             status: "unavailable",
             error: "AI result did not pass final verification. Showing the filing-backed comparison.",
-            aiStatus: { ...debateAccess(req), publicState: "unavailable" },
+            aiStatus: await buildPostFailureAIStatus(req, cfg, repo, cacheKey, { httpStatus: 503 }),
           });
           return;
         }
@@ -921,7 +982,7 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
             code: "unavailable",
             status: "unavailable",
             error: "AI run expired before finishing. Retry later.",
-            aiStatus: { ...debateAccess(req), publicState: "unavailable" },
+            aiStatus: await buildPostFailureAIStatus(req, cfg, repo, cacheKey, { httpStatus: 503 }),
           });
           return;
         }
@@ -939,8 +1000,9 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
       }
 
       // Incomplete, rejected, timed out, or quota-failed run: NO refund after dispatch.
-      const failureCode =
-        result.stages.bull.code || result.stages.bear.code || result.stages.judge.code || result.status;
+      const failedStageName = firstUnsuccessfulStage(result.stages);
+      const failedStage = failedStageName ? result.stages[failedStageName] : undefined;
+      const failureCode = failedStage?.code || result.status;
       await repo
         .failPublicDebateLease({
           cacheKey,
@@ -951,20 +1013,31 @@ app.post("/api/investigations/:ticker/versions/:runId/debate", debateRateLimiter
         })
         .catch(() => {});
 
+      req.log.warn({
+        event: "public_ai_partial_failure",
+        debateStatus: result.status,
+        stage: failedStageName ?? "unknown",
+        failureCode,
+        ...(failedStage?.stats?.provider ? { provider: failedStage.stats.provider } : {}),
+        ...(failedStage?.stats?.requestedModel ? { requestedModel: failedStage.stats.requestedModel } : {}),
+        ...(failedStage?.stats?.status !== undefined ? { httpStatus: failedStage.stats.status } : {}),
+        ...(failedStage?.stats?.latencyMs !== undefined ? { latencyMs: failedStage.stats.latencyMs } : {}),
+        ...(failedStage?.stats?.causeCode ? { causeCode: failedStage.stats.causeCode } : {}),
+      });
+
       const httpStatus =
-        result.stages.bull.code === "quota" || result.stages.bear.code === "quota" || result.stages.judge.code === "quota"
+        failureCode === "quota"
           ? 429
-          : result.stages.bull.code === "timeout" || result.stages.bear.code === "timeout" || result.stages.judge.code === "timeout"
+          : failureCode === "timeout"
             ? 504
             : 503;
       if (httpStatus === 429) res.setHeader("Retry-After", "60");
       res.status(httpStatus).json({
         ...result,
-        aiStatus: {
-          ...debateAccess(req),
-          publicState: httpStatus === 429 ? "budget_reached" : "unavailable",
+        aiStatus: await buildPostFailureAIStatus(req, cfg, repo, cacheKey, {
+          httpStatus,
           ...(httpStatus === 429 ? { retryAfterSeconds: 60 } : {}),
-        },
+        }),
       });
       return;
     } catch (error) {

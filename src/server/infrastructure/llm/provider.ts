@@ -173,6 +173,87 @@ export function debateReady(){
   return judge.some(r=>r.model!=="openrouter/free" && identity(r.model)!==identity(primaryBull.model));
 }
 
+export type NetworkCause =
+  | "timeout"
+  | "abort"
+  | "pre_dispatch_error"
+  | "redirect_blocked"
+  | "dns_error"
+  | "connection_refused"
+  | "connection_reset"
+  | "socket_error"
+  | "tls_error"
+  | "headers_timeout"
+  | "body_timeout"
+  | "connect_timeout"
+  | "response_read_error"
+  | "unknown_network";
+
+const NETWORK_CAUSE_CODE_MAP: Record<string, NetworkCause> = {
+  ENOTFOUND: "dns_error",
+  EAI_AGAIN: "dns_error",
+  EAI_FAIL: "dns_error",
+  ENODATA: "dns_error",
+  ECONNREFUSED: "connection_refused",
+  ECONNRESET: "connection_reset",
+  ECONNABORTED: "connection_reset",
+  EPIPE: "connection_reset",
+  ETIMEDOUT: "connect_timeout",
+  UND_ERR_CONNECT_TIMEOUT: "connect_timeout",
+  UND_ERR_HEADERS_TIMEOUT: "headers_timeout",
+  UND_ERR_BODY_TIMEOUT: "body_timeout",
+  UND_ERR_SOCKET: "socket_error",
+  ERR_SOCKET_CLOSED: "socket_error",
+  UND_ERR_DESTROYED: "socket_error",
+  ENETUNREACH: "socket_error",
+  EHOSTUNREACH: "socket_error",
+  UND_ERR_ABORTED: "abort",
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: "tls_error",
+  CERT_HAS_EXPIRED: "tls_error",
+  ERR_TLS_CERT_ALTNAME_INVALID: "tls_error",
+  DEPTH_ZERO_SELF_SIGNED_CERT: "tls_error",
+  UNABLE_TO_GET_ISSUER_CERT_LOCALLY: "tls_error",
+  EPROTO: "tls_error",
+  ERR_SSL_PROTOCOL_ERROR: "tls_error",
+};
+
+/** Maps thrown runtime errors to a fixed sanitized enum; never returns messages, URLs, or headers. */
+function classifyNetworkCause(
+  error: unknown,
+  dispatched: boolean,
+  aborted: boolean,
+  responseReceived: boolean,
+): NetworkCause {
+  if (aborted) return "timeout";
+  if (!dispatched) return "pre_dispatch_error";
+
+  const errObj = error && typeof error === "object" ? (error as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown }) : undefined;
+  const causeObj = errObj?.cause && typeof errObj.cause === "object" ? (errObj.cause as { name?: unknown; code?: unknown; message?: unknown }) : undefined;
+
+  const errName = typeof errObj?.name === "string" ? errObj.name : "";
+  const causeName = typeof causeObj?.name === "string" ? causeObj.name : "";
+  if (errName === "TimeoutError" || causeName === "TimeoutError") return "timeout";
+  if (errName === "AbortError" || causeName === "AbortError") return "abort";
+
+  const causeCode = typeof causeObj?.code === "string" ? causeObj.code : "";
+  if (causeCode && Object.hasOwn(NETWORK_CAUSE_CODE_MAP, causeCode)) {
+    return NETWORK_CAUSE_CODE_MAP[causeCode];
+  }
+  const errCode = typeof errObj?.code === "string" ? errObj.code : "";
+  if (errCode && Object.hasOwn(NETWORK_CAUSE_CODE_MAP, errCode)) {
+    return NETWORK_CAUSE_CODE_MAP[errCode];
+  }
+
+  const msg = typeof errObj?.message === "string" ? errObj.message : "";
+  const causeMsg = typeof causeObj?.message === "string" ? causeObj.message : "";
+  if (/redirect/i.test(msg) || /redirect/i.test(causeMsg)) {
+    return "redirect_blocked";
+  }
+
+  if (responseReceived) return "response_read_error";
+  return "unknown_network";
+}
+
 export interface LLMCallStats {
   latencyMs: number;
   role?:Role;
@@ -185,12 +266,13 @@ export interface LLMCallStats {
   requestedModel?: string;
   actualModel?: string;
   status?: number;
+  causeCode?: NetworkCause;
 }
 
 export interface LLMCallResult<T> {
   data: T | null;
   stats: LLMCallStats;
-  error?: "disabled" | "timeout" | "auth" | "quota" | "http" | "network" | "invalid_json" | "truncated";
+  error?: "disabled" | "timeout" | "auth" | "quota" | "http" | "network" | "invalid_json" | "truncated" | "internal";
 }
 
 const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
@@ -234,19 +316,25 @@ async function attempt<T>(
   const controller = new AbortController();
   const started = performance.now();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let dispatched = false;
+  let responseReceived = false;
   try {
     if(provider==="ollama"){
       if(dispatchOptions?.pinnedRoute) return {data:null,stats,error:"disabled"};
       const options={method:"POST",redirect:"error" as const,signal:controller.signal,
         headers:{"Content-Type":"application/json"}};
+      dispatched = true;
       const show=await fetch(base+"/api/show",{...options,body:JSON.stringify({model})});
+      responseReceived = true;
       if(!show.ok){stats.status=show.status;await show.body?.cancel();return {data:null,stats,error:"disabled"};}
       const metadata=await show.json();
       if(!metadata?.details || metadata.remote_model || metadata.remote_host)
         return {data:null,stats,error:"disabled"};
+      responseReceived = false;
       const res=await fetch(base+"/api/chat",{...options,body:JSON.stringify({
         model,stream:false,format:"json",messages:[{role:"system",content:system},{role:"user",content:input}]
       })});
+      responseReceived = true;
       stats.status=res.status;
       if(!res.ok){await res.body?.cancel();return {data:null,stats,error:"http"};}
       const reply=await res.json();
@@ -270,6 +358,7 @@ async function attempt<T>(
     }
     const reservation=metered?quota.reserve(provider+"/"+model,estimatedTotal):undefined;
     if(metered && !reservation) return {data:null,stats,error:"quota"};
+    dispatched = true;
     const response = await fetch(base+"/chat/completions",{
       method:"POST", redirect:"error", signal:controller.signal,
       headers:{"Content-Type":"application/json",Authorization:"Bearer "+key},
@@ -281,6 +370,7 @@ async function attempt<T>(
         ...(provider === "groq" && model.startsWith("openai/gpt-oss") ? {reasoning_effort:"low"} : {}),
       }),
     });
+    responseReceived = true;
     stats.status = response.status;
     if (response.status===429) reservation?.throttle(response.headers.get("retry-after"));
     if (!response.ok) {
@@ -301,7 +391,20 @@ async function attempt<T>(
     if (!data || typeof data !== "object" || Array.isArray(data)) return {data:null,stats,error:"invalid_json"};
     return {data,stats};
   } catch (error) {
-    return {data:null,stats,error:controller.signal.aborted ? "timeout" : error instanceof SyntaxError ? "invalid_json" : "network"};
+    if (controller.signal.aborted) {
+      stats.causeCode = "timeout";
+      return {data:null,stats,error:"timeout"};
+    }
+    if (!dispatched) {
+      stats.causeCode = "pre_dispatch_error";
+      return {data:null,stats,error:"internal"};
+    }
+    if (error instanceof SyntaxError) {
+      return {data:null,stats,error:"invalid_json"};
+    }
+    const causeCode = classifyNetworkCause(error, true, false, responseReceived);
+    stats.causeCode = causeCode;
+    return {data:null,stats,error:causeCode === "timeout" ? "timeout" : "network"};
   } finally {
     clearTimeout(timer);
     stats.latencyMs = Math.round(performance.now()-started);

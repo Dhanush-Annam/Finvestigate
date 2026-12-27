@@ -90,6 +90,24 @@ export const DebateStageStateSchema = z.enum([
 ]);
 export type DebateStageState = z.infer<typeof DebateStageStateSchema>;
 
+export const DebateNetworkCauseSchema = z.enum([
+  "timeout",
+  "abort",
+  "pre_dispatch_error",
+  "redirect_blocked",
+  "dns_error",
+  "connection_refused",
+  "connection_reset",
+  "socket_error",
+  "tls_error",
+  "headers_timeout",
+  "body_timeout",
+  "connect_timeout",
+  "response_read_error",
+  "unknown_network",
+]);
+export type DebateNetworkCause = z.infer<typeof DebateNetworkCauseSchema>;
+
 export const DebateCallStatsSchema = z.object({
   latencyMs: z.number(),
   role: z.string().optional(),
@@ -102,6 +120,7 @@ export const DebateCallStatsSchema = z.object({
   requestedModel: z.string().optional(),
   actualModel: z.string().optional(),
   status: z.number().optional(),
+  causeCode: DebateNetworkCauseSchema.optional(),
 });
 export type DebateCallStats = z.infer<typeof DebateCallStatsSchema>;
 

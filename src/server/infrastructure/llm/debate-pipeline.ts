@@ -107,6 +107,7 @@ function safeStats(stats?: LLMCallStats): DebateCallStats | undefined {
     ...(stats.requestedModel ? { requestedModel: stats.requestedModel } : {}),
     ...(stats.actualModel ? { actualModel: stats.actualModel } : {}),
     ...(stats.status !== undefined ? { status: stats.status } : {}),
+    ...(stats.causeCode ? { causeCode: stats.causeCode } : {}),
   };
 }
 
@@ -126,6 +127,8 @@ function safeProviderReason(code?: string): string {
       return "The model did not return valid structured JSON.";
     case "truncated":
       return "The model response was truncated before completion.";
+    case "internal":
+      return "An internal pre-dispatch error prevented calling the model provider.";
     case "http":
     case "network":
       return "The model provider was unreachable.";
@@ -2257,10 +2260,21 @@ export async function generateStructuredAIDebate(
   );
 
   let bullRes: LLMCallResult<unknown>;
+  const bullStarted = performance.now();
   try {
     bullRes = await caller("bull", BULL_STRUCTURED_INSTRUCTION, bullPromptInput, bullBudget);
   } catch {
-    bullRes = { data: null, error: "network", stats: { role: "bull", latencyMs: 0 } };
+    const pinned = options.pinnedRoutes?.bull;
+    bullRes = {
+      data: null,
+      error: "internal",
+      stats: {
+        role: "bull",
+        latencyMs: Math.round(performance.now() - bullStarted),
+        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
+        causeCode: "pre_dispatch_error",
+      },
+    };
   }
 
   if (bullRes.error || bullRes.data == null) {
@@ -2440,10 +2454,21 @@ export async function generateStructuredAIDebate(
   );
 
   let bearRes: LLMCallResult<unknown>;
+  const bearStarted = performance.now();
   try {
     bearRes = await caller("bear", BEAR_STRUCTURED_INSTRUCTION, bearPromptInput, bearBudget);
   } catch {
-    bearRes = { data: null, error: "network", stats: { role: "bear", latencyMs: 0 } };
+    const pinned = options.pinnedRoutes?.bear;
+    bearRes = {
+      data: null,
+      error: "internal",
+      stats: {
+        role: "bear",
+        latencyMs: Math.round(performance.now() - bearStarted),
+        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
+        causeCode: "pre_dispatch_error",
+      },
+    };
   }
 
   if (bearRes.error || bearRes.data == null) {
@@ -2646,10 +2671,21 @@ export async function generateStructuredAIDebate(
   );
 
   let judgeRes: LLMCallResult<unknown>;
+  const judgeStarted = performance.now();
   try {
     judgeRes = await caller("judge", JUDGE_STRUCTURED_INSTRUCTION, judgePromptInput, judgeBudget, bullRes.stats);
   } catch {
-    judgeRes = { data: null, error: "network", stats: { role: "judge", latencyMs: 0 } };
+    const pinned = options.pinnedRoutes?.judge;
+    judgeRes = {
+      data: null,
+      error: "internal",
+      stats: {
+        role: "judge",
+        latencyMs: Math.round(performance.now() - judgeStarted),
+        ...(pinned ? { provider: pinned.provider, requestedModel: pinned.model } : {}),
+        causeCode: "pre_dispatch_error",
+      },
+    };
   }
 
   if (judgeRes.error || judgeRes.data == null) {

@@ -171,6 +171,10 @@ export function DebatePanel({ data, onInspectRef, onOpenEvidence }: DebatePanelP
         return;
       }
 
+      if (body?.aiStatus) {
+        setDebate((prev) => (prev ? { ...prev, aiStatus: body.aiStatus } : prev));
+      }
+
       if (res.status === 429) {
         setRunError(body?.error || "Model rate limit or concurrent run limit reached. Please retry shortly.");
       } else if (res.status === 401 || res.status === 403 || res.status === 503) {
