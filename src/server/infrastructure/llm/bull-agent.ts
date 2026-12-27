@@ -1,4 +1,4 @@
-import { callGeminiStructuredJSONWithStats, type LLMCallResult } from "./provider.js";
+import { routedJSON, type LLMCallResult } from "./provider.js";
 import { BULL_AGENT_SYSTEM_PROMPT } from "./prompts.js";
 import { BullAgentOutputSchema, type BullAgentOutput, type EvidencePack } from "./types.js";
 
@@ -58,7 +58,7 @@ export async function runBullAgentWithDetails(
     availableEvidence: evidencePack.evidenceCatalog,
   }, null, 2);
 
-  const callResult = await callGeminiStructuredJSONWithStats<unknown>(
+  const callResult = await routedJSON<unknown>("bull",
     BULL_AGENT_SYSTEM_PROMPT,
     userPrompt,
     20000,
@@ -116,7 +116,7 @@ ${JSON.stringify(evidencePack.evidenceCatalog, null, 2)}
 2. Every cited reference ID MUST match the fiscal period discussed in your claim (e.g. if discussing FY2025, cite evidence for FY2025, not FY2024).
 Respond with corrected JSON conforming to the exact schema.`;
 
-    const retryResult = await callGeminiStructuredJSONWithStats<unknown>(
+    const retryResult = await routedJSON<unknown>("bull",
       BULL_AGENT_SYSTEM_PROMPT,
       correctionPrompt,
       20000,

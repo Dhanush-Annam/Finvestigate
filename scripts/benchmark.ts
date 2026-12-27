@@ -1,3 +1,4 @@
+import {selectedProvider,providerInfo} from "../src/server/infrastructure/llm/provider.js";
 import { SqliteAdapter } from "../src/server/infrastructure/db/sqlite-adapter.js";
 import { buildEvidencePack } from "../src/server/infrastructure/llm/evidence-pack.js";
 import { runBullAgentWithDetails } from "../src/server/infrastructure/llm/bull-agent.js";
@@ -49,7 +50,9 @@ interface BenchmarkSummary {
 }
 
 const TICKERS = ["NVDA", "AAPL", "TSLA"];
-const MODELS = ["gemini-3.5-flash-lite", "gemma-4-31b-it"];
+const primary=selectedProvider();
+if(!primary || !providerInfo(primary).eligible) throw Error("No eligible benchmark provider");
+const MODELS = [providerInfo(primary).model];
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -125,7 +128,7 @@ async function benchmarkSingleAgent(
 
 async function runFullBenchmark() {
   console.log("=== Finvestigate LLM BENCHMARK RUNNER ===");
-  console.log(`Comparing baseline gemini-3.5-flash-lite vs gemma-4-31b-it\n`);
+  console.log(`Testing configured provider ${primary}\n`);
 
   const repo = new SqliteAdapter(':memory:');
   await repo.init();

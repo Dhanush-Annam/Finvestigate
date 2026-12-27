@@ -1,4 +1,4 @@
-import { callGeminiStructuredJSONWithStats, type LLMCallResult } from "./provider.js";
+import { routedJSON, type LLMCallResult } from "./provider.js";
 import { JUDGE_AGENT_SYSTEM_PROMPT } from "./prompts.js";
 import { JudgeAgentOutputSchema, type BullAgentOutput, type BearAgentOutput, type EvidencePack, type JudgeAgentOutput } from "./types.js";
 import type { AgentRunResult } from "./bull-agent.js";
@@ -26,7 +26,7 @@ export async function runJudgeAgentWithDetails(
     bearCase: bearOutput.arguments,
   }, null, 2);
 
-  const callResult = await callGeminiStructuredJSONWithStats<unknown>(
+  const callResult = await routedJSON<unknown>("judge",
     JUDGE_AGENT_SYSTEM_PROMPT,
     userPrompt,
     20000,
@@ -87,7 +87,7 @@ Revise your adjudication. In "unresolvedQuestionEvidenceRefs" and "evidenceRefs"
 ${JSON.stringify(evidencePack.evidenceCatalog, null, 2)}
 Respond with corrected JSON conforming to the exact schema.`;
 
-    const retryResult = await callGeminiStructuredJSONWithStats<unknown>(
+    const retryResult = await routedJSON<unknown>("judge",
       JUDGE_AGENT_SYSTEM_PROMPT,
       correctionPrompt,
       20000,

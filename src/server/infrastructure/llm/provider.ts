@@ -1,10 +1,11 @@
+import {confirmedFreeModel,FreeQuota,modelLimits,type Limits} from "./free-quota.js";
 import { readFileSync, existsSync } from "fs";
 import { resolve } from "path";
 
 let envLoaded = false;
 
 export function loadEnvFile(): void {
-  if (envLoaded) return;
+  if (envLoaded || process.env.VITEST) return;
   envLoaded = true;
   try {
     const envPath = resolve(process.cwd(), ".env");
@@ -31,42 +32,152 @@ export function loadEnvFile(): void {
   }
 }
 
-export const providers = ["gemini","groq","openrouter"] as const;
-export type Provider = typeof providers[number] | "openai";
+export const providers = ["gemini","groq","openrouter","openai","compatible","ollama"] as const;
+export type Provider = typeof providers[number];
+export type Role = "analysis"|"review"|"brief"|"bull"|"bear"|"judge"|"evaluation";
 const defaults = {
   gemini:["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.5-flash-lite"],
   groq:["https://api.groq.com/openai/v1","openai/gpt-oss-20b"],
-  openrouter:["https://openrouter.ai/api/v1","openrouter/free"],
+  openrouter:["https://openrouter.ai/api/v1","nvidia/nemotron-3.5-lightning:free"],
   openai:["https://api.openai.com/v1","gpt-4o-mini"],
+  compatible:["",""],
+  ollama:["http://127.0.0.1:11434",""]
 } as const;
-
+const env=(key:string)=>process.env[key]?.trim() || "";
 export function isProvider(value:string): value is Provider {
   return Object.hasOwn(defaults,value);
 }
-
-function keyFor(provider: Provider) {
-  loadEnvFile();
-  return process.env[provider.toUpperCase()+"_API_KEY"]?.trim() ||
-    (provider === "gemini" ? process.env.GOOGLE_GENAI_API_KEY?.trim() : undefined) ||
-    (provider === "openai" ? process.env.LLM_API_KEY?.trim() : undefined);
-}
-
 export function selectedProvider(): Provider | undefined {
   loadEnvFile();
-  const specified = process.env.LLM_PROVIDER?.trim();
-  if (specified) return isProvider(specified) ? specified : undefined;
-  return (["openai",...providers] as Provider[]).find(p => keyFor(p));
+  const name=env("LLM_PROVIDER") || "openrouter";
+  return isProvider(name)?name:undefined;
 }
-
+function keyFor(p:Provider) {
+  if(p==="ollama") return "";
+  return env(p.toUpperCase()+"_API_KEY") ||
+    (p==="gemini"?env("GOOGLE_GENAI_API_KEY"):p==="compatible"?env("LLM_API_KEY"):"");
+}
+function modelFor(p:Provider) {
+  return (selectedProvider()===p && env("LLM_MODEL")) || env(p.toUpperCase()+"_MODEL") || defaults[p][1];
+}
+function endpoint(p:Provider) {
+  const value=p==="compatible" ? env("COMPATIBLE_BASE_URL")||env("LLM_BASE_URL") :
+    p==="ollama" ? env("OLLAMA_BASE_URL")||defaults.ollama[0] :
+    p==="openai" ? env("OPENAI_BASE_URL")||defaults.openai[0] : defaults[p][0];
+  try {
+    const url=new URL(value);
+    const local=["127.0.0.1","localhost","[::1]"].includes(url.hostname);
+    if(url.username||url.password||url.search||url.hash||
+      (url.protocol!=="https:" && !(local && url.protocol==="http:"))) return "";
+    if(p==="ollama" && (!local || url.pathname!=="/")) return "";
+    if(p==="openai" && url.origin!=="https://api.openai.com") return "";
+    return url.href.replace(/\/+$/,"");
+  } catch {return "";}
+}
+export function freeOnly(){loadEnvFile();return env("LLM_FREE_ONLY")!=="false";}
+function eligible(p:Provider,model:string) {
+  if(!model || !endpoint(p) || !/^[a-zA-Z0-9_.~:/-]{1,160}$/.test(model)) return false;
+  if((env("LLM_OFFLINE")==="true" || selectedProvider()==="ollama") && p!=="ollama") return false;
+  if(p==="ollama") return !/cloud/i.test(model);
+  if(!keyFor(p)) return false;
+  if(!freeOnly()) return true;
+  if(p==="groq" || p==="gemini") return confirmedFreeModel(p,model);
+  return p==="openrouter" && (model==="openrouter/free" || /^[\w.~-]+\/[\w.-]+:free$/.test(model));
+}
 export function providerInfo(provider: Provider) {
-  const configured = Boolean(keyFor(provider));
-  const model = process.env[provider.toUpperCase()+"_MODEL"]?.trim() ||
-    (provider === "openai" && process.env.LLM_MODEL?.trim()) || defaults[provider][1];
-  return {provider,model,configured};
+  const model=modelFor(provider);
+  return {provider,model,configured:provider==="ollama"?!!model:!!keyFor(provider),eligible:eligible(provider,model)};
+}
+export type Route={provider:Provider;model:string};
+export type PinnedPublicRoute={provider:"gemini"|"groq";model:string;limits:Limits};
+export interface DispatchOptions {
+  /** Exact single route to dispatch; disables all fallback chains. */
+  pinnedRoute?: Route;
+  /** Optional hard cap on output tokens for this call. */
+  maxTokensCap?: number;
+  /** Optional synchronous guard invoked immediately before fetch(). Returning false fails closed. */
+  dispatchGuard?: (route: Route, role: Role, estimatedTokens: number) => boolean;
+}
+function routes(role:Role,override?:string):Route[] {
+  const primary=selectedProvider();
+  if(!primary) return [];
+  const review=!override && (role==="judge"||role==="review");
+  const explicit=review && !!(env("LLM_REVIEW_PROVIDER")||env("LLM_REVIEW_MODEL"));
+  const p=explicit && env("LLM_REVIEW_PROVIDER") || primary;
+  if(!isProvider(p)) return [];
+  const first={provider:p,model:override || (explicit && env("LLM_REVIEW_MODEL")) || modelFor(p)};
+  if(override) return [first];
+  const list:Route[]=[first];
+  const chain=env(review && (explicit || env("LLM_REVIEW_FALLBACK_PROVIDERS"))?"LLM_REVIEW_FALLBACK_PROVIDERS":"LLM_FALLBACK_PROVIDERS");
+  for(const spec of chain.split(",")){
+    const [name,model,...extra]=spec.trim().split("@");
+    if(!isProvider(name)||extra.length) continue;
+    const route={provider:name,model:model||modelFor(name)};
+    if(!list.some(r=>r.provider===name && r.model===route.model)) list.push(route);
+    if(list.length===5) break;
+  }
+  return list;
+}
+export function routePlan(role:Role) {
+  return routes(role).map(r=>({...r,eligible:eligible(r.provider,r.model)}));
+}
+export function modelIdentity(model?:string) {
+  return model?.trim().toLowerCase().replace(/:free$/,"");
+}
+const identity = modelIdentity;
+function independentReview(){
+  return env("LLM_REQUIRE_INDEPENDENT_REVIEW")==="true";
+}
+export function publicSingleRoute(role:"bull"|"bear"|"judge"):PinnedPublicRoute|null {
+  if(!freeOnly()) return null;
+  const first=routes(role)[0];
+  if(!first) return null;
+  if(first.provider!=="gemini" && first.provider!=="groq") return null;
+  if(!eligible(first.provider,first.model)) return null;
+  if(!confirmedFreeModel(first.provider,first.model)) return null;
+  const limits=modelLimits(first.provider,first.model);
+  if(!limits || limits.rpm<=0 || limits.rpd<=0 || limits.tpm<=0) return null;
+  return {provider:first.provider,model:first.model,limits};
+}
+export function publicDebatePlan():
+  | {ok:true;bull:PinnedPublicRoute;bear:PinnedPublicRoute;judge:PinnedPublicRoute}
+  | {ok:false;reason:string} {
+  if(!freeOnly()) return {ok:false,reason:"Free-only routing is required."};
+  const bull=publicSingleRoute("bull");
+  const bear=publicSingleRoute("bear");
+  const judge=publicSingleRoute("judge");
+  if(!bull || !bear || !judge){
+    return {ok:false,reason:"Public debate requires a confirmed free-tier model with known limits for Bull, Bear, and Judge."};
+  }
+  const bullId=identity(bull.model);
+  const bearId=identity(bear.model);
+  const judgeId=identity(judge.model);
+  if(!bullId || !bearId || !judgeId || judgeId===bullId || judgeId===bearId){
+    return {ok:false,reason:"Public debate requires a distinct Judge model separate from Bull and Bear."};
+  }
+  return {ok:true,bull,bear,judge};
+}
+export function aiReady(){
+  const primary=routePlan("analysis").find(r=>r.eligible);
+  return !!primary && routePlan("review").some(r=>r.eligible && (!independentReview() ||
+    (r.model!=="openrouter/free" && identity(r.model)!==identity(primary.model))));
+}
+export function debateReady(){
+  if(!freeOnly()) return false;
+  const bull=routePlan("bull").filter(r=>r.eligible);
+  const bear=routePlan("bear").filter(r=>r.eligible);
+  const judge=routePlan("judge").filter(r=>r.eligible);
+  if(!bull.length || !bear.length || !judge.length) return false;
+  if(!independentReview()) return true;
+  const primaryBull=bull[0];
+  return judge.some(r=>r.model!=="openrouter/free" && identity(r.model)!==identity(primaryBull.model));
 }
 
 export interface LLMCallStats {
   latencyMs: number;
+  role?:Role;
+  attempts?:number;
+  totalLatencyMs?:number;
   promptTokens?: number;
   candidatesTokens?: number;
   totalTokens?: number;
@@ -84,30 +195,94 @@ export interface LLMCallResult<T> {
 
 const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
 
-// One request per evaluation. Never switch providers, forward credentials
-// through a redirect, or include response bodies in diagnostics.
-export async function requestJSON<T = unknown>(
-  provider: Provider, system: string, input: string, timeoutMs = 20000, overrideModel?: string,
-): Promise<LLMCallResult<T>> {
-  const key = keyFor(provider);
-  const model = overrideModel || providerInfo(provider).model;
-  const stats: LLMCallStats = {provider,requestedModel:model,latencyMs:0};
-  if (!key) return {data:null,stats,error:"disabled"};
-  const base = provider === "openai" ? process.env.OPENAI_BASE_URL || process.env.LLM_BASE_URL || defaults.openai[0] : defaults[provider][0];
+const quota=new FreeQuota();
+const history:(LLMCallStats & {outcome:string})[]=[];
+const verification={accepted:0,rejected:0};
+export function recordVerification(ok:boolean){
+  verification[ok?"accepted":"rejected"]++;
+}
+export function providerStatus(){
+  const failures=history.filter(r=>r.outcome!=="ok").length;
+  const averageLatencyMs=history.length?Math.round(history.reduce((sum,r)=>sum+r.latencyMs,0)/history.length):0;
+  return {freeOnly:freeOnly(),localUsage:quota.status(),ready:aiReady(),debateReady:debateReady(),independentReview:independentReview(),
+    window:{attempts:history.length,failures,averageLatencyMs},analysis:routePlan("analysis"),review:routePlan("review"),
+    bull:routePlan("bull"),bear:routePlan("bear"),judge:routePlan("judge"),
+    verification:{...verification},recent:history.slice(-50)};
+}
+
+// Explicit evaluations never substitute a different provider.
+async function attempt<T>(
+  provider:Provider,
+  model:string,
+  role:Role,
+  system:string,
+  input:string,
+  timeoutMs:number,
+  dispatchOptions?:DispatchOptions,
+):Promise<LLMCallResult<T>>{
+  const stats:LLMCallStats={provider,role,requestedModel:model,latencyMs:0};
+  if((role==="bull"||role==="bear"||role==="judge") && !freeOnly()) return {data:null,stats,error:"disabled"};
+  const key=keyFor(provider);
+  const base=endpoint(provider);
+  if(!eligible(provider,model)) return {data:null,stats,error:"disabled"};
+  if(dispatchOptions?.pinnedRoute && (dispatchOptions.pinnedRoute.provider!==provider || dispatchOptions.pinnedRoute.model!==model)){
+    return {data:null,stats,error:"disabled"};
+  }
+  if(dispatchOptions?.pinnedRoute && !confirmedFreeModel(provider,model)){
+    return {data:null,stats,error:"disabled"};
+  }
   const controller = new AbortController();
   const started = performance.now();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(base.replace(/\/+$/,"")+"/chat/completions",{
+    if(provider==="ollama"){
+      if(dispatchOptions?.pinnedRoute) return {data:null,stats,error:"disabled"};
+      const options={method:"POST",redirect:"error" as const,signal:controller.signal,
+        headers:{"Content-Type":"application/json"}};
+      const show=await fetch(base+"/api/show",{...options,body:JSON.stringify({model})});
+      if(!show.ok){stats.status=show.status;await show.body?.cancel();return {data:null,stats,error:"disabled"};}
+      const metadata=await show.json();
+      if(!metadata?.details || metadata.remote_model || metadata.remote_host)
+        return {data:null,stats,error:"disabled"};
+      const res=await fetch(base+"/api/chat",{...options,body:JSON.stringify({
+        model,stream:false,format:"json",messages:[{role:"system",content:system},{role:"user",content:input}]
+      })});
+      stats.status=res.status;
+      if(!res.ok){await res.body?.cancel();return {data:null,stats,error:"http"};}
+      const reply=await res.json();
+      if(reply.done_reason==="length") return {data:null,stats,error:"truncated"};
+      stats.promptTokens=count(reply.prompt_eval_count);
+      stats.candidatesTokens=count(reply.eval_count);
+      stats.actualModel=typeof reply.model==="string"?reply.model.slice(0,150):model;
+      const data=JSON.parse(reply.message?.content??"null");
+      return data && typeof data==="object" && !Array.isArray(data)?{data,stats}:{data:null,stats,error:"invalid_json"};
+    }
+    const metered=freeOnly() && (provider==="groq" || provider==="gemini");
+    // Estimate conservatively for text and message framing, then reconcile usage.
+    const promptBytes=Buffer.byteLength(system)+Buffer.byteLength(input)+128;
+    const capOutput=dispatchOptions?.maxTokensCap && dispatchOptions.maxTokensCap>0
+      ? Math.min(3072,Math.floor(dispatchOptions.maxTokensCap))
+      : 3072;
+    const maxTokens=metered && provider==="groq"?Math.min(capOutput,Math.max(1,8000-promptBytes)):capOutput;
+    const estimatedTotal=promptBytes+maxTokens;
+    if(dispatchOptions?.dispatchGuard && !dispatchOptions.dispatchGuard({provider,model},role,estimatedTotal)){
+      return {data:null,stats,error:"quota"};
+    }
+    const reservation=metered?quota.reserve(provider+"/"+model,estimatedTotal):undefined;
+    if(metered && !reservation) return {data:null,stats,error:"quota"};
+    const response = await fetch(base+"/chat/completions",{
       method:"POST", redirect:"error", signal:controller.signal,
       headers:{"Content-Type":"application/json",Authorization:"Bearer "+key},
       body:JSON.stringify({
         model, messages:[{role:"system",content:system},{role:"user",content:input}],
-        response_format:{type:"json_object"},max_tokens:3072,
+        response_format:{type:"json_object"},max_tokens:maxTokens,
+        ...(provider==="openrouter" && freeOnly() ?
+          {...(model.startsWith("nvidia/nemotron-3.5-lightning")?{reasoning:{enabled:false}}:{}),provider:{max_price:{prompt:0,completion:0,request:0}}} : {}),
         ...(provider === "groq" && model.startsWith("openai/gpt-oss") ? {reasoning_effort:"low"} : {}),
       }),
     });
     stats.status = response.status;
+    if (response.status===429) reservation?.throttle(response.headers.get("retry-after"));
     if (!response.ok) {
       await response.body?.cancel();
       return {data:null,stats,error:response.status === 429 ? "quota" :
@@ -119,6 +294,7 @@ export async function requestJSON<T = unknown>(
     stats.promptTokens = count(body?.usage?.prompt_tokens);
     stats.candidatesTokens = count(body?.usage?.completion_tokens);
     stats.totalTokens = count(body?.usage?.total_tokens);
+    reservation?.settle(stats.totalTokens);
     if (choice?.finish_reason === "length") return {data:null,stats,error:"truncated"};
     if (typeof choice?.message?.content !== "string") return {data:null,stats,error:"invalid_json"};
     const data = JSON.parse(choice.message.content);
@@ -132,9 +308,71 @@ export async function requestJSON<T = unknown>(
   }
 }
 
-// Kept for the legacy Gemini citation benchmark.
-export function callGeminiStructuredJSONWithStats<T>(
-  system: string, input: string, timeoutMs = 20000, overrideModel?: string,
-) {
-  return requestJSON<T>("gemini",system,input,timeoutMs,overrideModel);
+
+async function tracked<T>(
+  route:Route,
+  role:Role,
+  system:string,
+  input:string,
+  ms:number,
+  author?:LLMCallStats,
+  valid?:(value:unknown)=>boolean,
+  dispatchOptions?:DispatchOptions,
+){
+  const result=await attempt<T>(route.provider,route.model,role,system,input,ms,dispatchOptions);
+  if(!result.error && valid && !valid(result.data)){
+    result.data=null;
+    result.error="invalid_json";
+  }
+  if(author && !result.error && (!result.stats.actualModel ||
+    [author.actualModel,author.requestedModel].some(m=>identity(m)===identity(result.stats.actualModel)))){
+    result.data=null;
+    result.error="disabled";
+  }
+  history.push({...result.stats,outcome:result.error??"ok"});
+  if(history.length>50) history.shift();
+  return result;
+}
+export function requestJSON<T=unknown>(provider:Provider,system:string,input:string,timeoutMs=20000,overrideModel?:string){
+  loadEnvFile();
+  return tracked<T>({provider,model:overrideModel||modelFor(provider)},"evaluation",system,input,timeoutMs);
+}
+
+export async function routedJSON<T=unknown>(
+  role:Role,
+  system:string,
+  input:string,
+  timeoutMs=20000,
+  overrideModel?:string,
+  author?:LLMCallStats,
+  valid?:(value:unknown)=>boolean,
+  dispatchOptions?:DispatchOptions,
+):Promise<LLMCallResult<T>> {
+  if((role==="bull"||role==="bear"||role==="judge") && !freeOnly()){
+    return {data:null,error:"disabled",stats:{role,latencyMs:0}};
+  }
+  const start=performance.now();
+  const plan=dispatchOptions?.pinnedRoute
+    ? (eligible(dispatchOptions.pinnedRoute.provider,dispatchOptions.pinnedRoute.model) &&
+       confirmedFreeModel(dispatchOptions.pinnedRoute.provider,dispatchOptions.pinnedRoute.model)
+        ? [dispatchOptions.pinnedRoute]
+        : [])
+    : routes(role,overrideModel).filter(r=>eligible(r.provider,r.model));
+  const independent=role==="review" && independentReview();
+  let last:LLMCallResult<T>={data:null,error:"disabled",stats:{role,latencyMs:0}};
+  let attempts=0;
+  for(const route of plan){
+    if(independent && (!author?.actualModel || [author.actualModel,author.requestedModel].some(m=>identity(m)===identity(route.model)) ||
+      route.model==="openrouter/free")) continue;
+    const remaining=Math.floor(timeoutMs-(performance.now()-start));
+    if(remaining<=0) break;
+    const limit=Number(env("LLM_ATTEMPT_TIMEOUT_MS"));
+    const slots=plan.length-plan.indexOf(route);
+    const budget=limit>0?Math.min(limit,remaining):Math.ceil(remaining/slots);
+    last=await tracked<T>(route,role,system,input,budget,independent?author:undefined,valid,dispatchOptions);
+    last.stats.attempts=++attempts;
+    last.stats.totalLatencyMs=Math.round(performance.now()-start);
+    if(!last.error || dispatchOptions?.pinnedRoute) return last;
+  }
+  return last;
 }
