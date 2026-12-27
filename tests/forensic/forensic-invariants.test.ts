@@ -5,6 +5,7 @@ import { loadInvestigation } from "../../src/server/application/evidence-store.j
 import { verifyClaim } from "../../src/server/domain/verification.js";
 import { calculateFundamentalScores } from "../../src/server/domain/fundamental-scorer.js";
 import { app } from "../../src/server/api/server.js";
+import { listenOnFetchSafeServer } from "../../scripts/safe-port.mjs";
 import { resolve } from "node:path";
 import { unlink } from "node:fs/promises";
 import type { Server } from "node:http";
@@ -529,10 +530,9 @@ describe("Forensic Release Gate — 9 Core Invariants Suite", () => {
   });
 
   it("retires ticker-wide verification rates", async () => {
-    const server = app.listen(0);
-    const port = (server.address() as any).port;
+    const { server, port } = await listenOnFetchSafeServer(() => app.listen(0, "127.0.0.1"));
     try {
-      const res = await fetch(`http://localhost:${port}/api/verification-stats?ticker=EMPTYCO`);
+      const res = await fetch(`http://127.0.0.1:${port}/api/verification-stats?ticker=EMPTYCO`);
       expect(res.status).toBe(410);
       expect(await res.json()).not.toHaveProperty("verificationRate");
     } finally {
@@ -541,11 +541,10 @@ describe("Forensic Release Gate — 9 Core Invariants Suite", () => {
   });
 
   it("Enforces CORS origin restriction and mutation auth security policy", async () => {
-    const server = app.listen(0);
-    const port = (server.address() as any).port;
+    const { server, port } = await listenOnFetchSafeServer(() => app.listen(0, "127.0.0.1"));
     try {
       // 1. CORS check: Unauthorized origin
-      const corsRes = await fetch(`http://localhost:${port}/health`, {
+      const corsRes = await fetch(`http://127.0.0.1:${port}/health`, {
         headers: { Origin: "http://malicious-site.evil.com" },
       });
       if (corsRes.status === 200) {
@@ -554,14 +553,14 @@ describe("Forensic Release Gate — 9 Core Invariants Suite", () => {
         expect(corsRes.status).toBe(403);
       }
 
-      // 2. Mutation Auth: In test mode without API_SECRET_KEY, returns development-unrestricted header
+      // 2. Mutation Auth: Unconfigured mutations fail closed
       const attackRes = await fetch(`http://localhost:${port}/api/investigations/NVDA/attack`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ scenario: "fabricated_id" }),
       });
-      expect(attackRes.status).toBe(200);
-      expect(attackRes.headers.get("x-mutation-auth")).toBe("development-unrestricted");
+      expect(attackRes.status).toBe(503);
+      expect(attackRes.headers.get("x-mutation-auth")).toBeNull();
 
       // 3. Mutation Auth: When API_SECRET_KEY is configured, enforces authentication
       process.env.API_SECRET_KEY = "test-secret-gate-token-xyz";

@@ -1,4 +1,5 @@
 import { describe, expect, it, beforeAll } from "vitest";
+import { listenOnFetchSafeServer } from "../../scripts/safe-port.mjs";
 import { getRepository } from "../../src/server/infrastructure/db/repository.js";
 import { executeAdversarialAttack } from "../../src/server/domain/verification.js";
 
@@ -69,37 +70,37 @@ describe("Real Backend Attack Execution API", () => {
     expect(AttackBodySchema.safeParse({ scenario: "malicious_injection" }).success).toBe(false);
 
     // HTTP level validation via real endpoint call
-    const server = app.listen(0);
-    const address = server.address() as any;
-    const port = address.port;
+    const { server, port } = await listenOnFetchSafeServer(() => app.listen(0, "127.0.0.1"));
+    const previous = process.env.API_SECRET_KEY;
+    process.env.API_SECRET_KEY = "schema-test";
     try {
-      const badRes = await fetch(`http://localhost:${port}/api/investigations/NVDA/attack`, {
+      const badRes = await fetch(`http://127.0.0.1:${port}/api/investigations/NVDA/attack`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-API-Key":"schema-test", "Content-Type": "application/json" },
         body: JSON.stringify({ scenario: "malicious_injection" }),
       });
       expect(badRes.status).toBe(400);
       const badJson: any = await badRes.json();
       expect(badJson.error).toContain("Invalid adversarial scenario");
 
-      const goodRes = await fetch(`http://localhost:${port}/api/investigations/NVDA/attack`, {
+      const goodRes = await fetch(`http://127.0.0.1:${port}/api/investigations/NVDA/attack`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-API-Key":"schema-test", "Content-Type": "application/json" },
         body: JSON.stringify({ scenario: "fabricated_id" }),
       });
       expect(goodRes.status).toBe(200);
     } finally {
+      if (previous === undefined) delete process.env.API_SECRET_KEY;
+      else process.env.API_SECRET_KEY = previous;
       server.close();
     }
   }, 30000);
 
   it("retires ticker-wide verification rates", async () => {
     const { app } = await import("../../src/server/api/server.js");
-    const server = app.listen(0);
-    const address = server.address() as any;
-    const port = address.port;
+    const { server, port } = await listenOnFetchSafeServer(() => app.listen(0, "127.0.0.1"));
     try {
-      const res = await fetch(`http://localhost:${port}/api/verification-stats?ticker=NONEXISTENT_TICKER_XYZ`);
+      const res = await fetch(`http://127.0.0.1:${port}/api/verification-stats?ticker=NONEXISTENT_TICKER_XYZ`);
       expect(res.status).toBe(410);
       expect(await res.json()).not.toHaveProperty("verificationRate");
     } finally {
@@ -109,9 +110,7 @@ describe("Real Backend Attack Execution API", () => {
 
   it("hardens production authentication to fail closed without API_SECRET_KEY and enforces auth when configured", async () => {
     const { app } = await import("../../src/server/api/server.js");
-    const server = app.listen(0);
-    const address = server.address() as any;
-    const port = address.port;
+    const { server, port } = await listenOnFetchSafeServer(() => app.listen(0, "127.0.0.1"));
 
     const originalNodeEnv = process.env.NODE_ENV;
     const originalSecret = process.env.API_SECRET_KEY;
@@ -140,7 +139,7 @@ describe("Real Backend Attack Execution API", () => {
       });
       expect(unauthRes.status).toBe(401);
 
-      // 3. In production with incorrect token: returns 401
+      // 3. In production with incorrect token (different length and same length): returns 401
       const badTokenRes = await fetch(`http://localhost:${port}/api/investigations/NVDA/attack`, {
         method: "POST",
         headers: {
@@ -150,6 +149,16 @@ describe("Real Backend Attack Execution API", () => {
         body: JSON.stringify({ scenario: "fabricated_id" }),
       });
       expect(badTokenRes.status).toBe(401);
+
+      const sameLenBadRes = await fetch(`http://localhost:${port}/api/investigations/NVDA/attack`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": "super-secret-production-kez",
+        },
+        body: JSON.stringify({ scenario: "fabricated_id" }),
+      });
+      expect(sameLenBadRes.status).toBe(401);
 
       // 4. In production with valid X-API-Key: returns 200
       const validApiKeyRes = await fetch(`http://localhost:${port}/api/investigations/NVDA/attack`, {

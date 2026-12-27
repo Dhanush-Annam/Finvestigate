@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { once } from "node:events";
+import { listenOnFetchSafeServer } from "../../scripts/safe-port.mjs";
 import { app } from "../../src/server/api/server.js";
 import { getRepository } from "../../src/server/infrastructure/db/repository.js";
 import { loadInvestigation } from "../../src/server/application/evidence-store.js";
@@ -118,12 +119,9 @@ describe("Structured financial assertions", () => {
   it("checks the requested saved version over HTTP without changing production history", async () => {
     const db = await getRepository();
     const before = await db.getVerificationLogs("NVDA","production");
-    const server = app.listen(0,"127.0.0.1");
+    const { server, port } = await listenOnFetchSafeServer(() => app.listen(0, "127.0.0.1"));
     try {
-      await once(server,"listening");
-      const address = server.address();
-      if (!address || typeof address === "string") throw Error("No port");
-      const post = (run:string,body:unknown) => fetch("http://127.0.0.1:"+address.port+
+      const post = (run:string,body:unknown) => fetch("http://127.0.0.1:"+port+
         "/api/investigations/NVDA/versions/"+run+"/check",{
         method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
       expect((await post(claim.runId,claim)).status).toBe(200);
