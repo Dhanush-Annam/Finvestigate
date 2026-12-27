@@ -78,7 +78,7 @@ describe("Relational Database Repository Suite", () => {
 
     expect(nvda).not.toBeNull();
     expect(nvda?.company).toBe("NVDA");
-    expect(nvda?.facts).toHaveLength(35);
+    expect(nvda?.facts).toHaveLength(94);
     expect(nvda?.claimChecks).toHaveLength(0);
     expect(nvda?.findings).toHaveLength(0);
     expect(nvda?.debate).toBeUndefined();

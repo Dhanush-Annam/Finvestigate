@@ -1,296 +1,112 @@
 import { CURRENT_SQL, PUBLISHED_SQL, VERSIONS_SQL, migrations, versionList, preparePublication, freshEnough } from "./publication.js";
 import type { SaveOptions } from "./repository-interface.js";
 import {quarantineStatements} from "./fixture-quarantine.js";
+import {
+  SCHEMA_DDL,
+  PUBLIC_AI_SCHEMA_DDL,
+  LEGACY_DEBATE_COLUMNS,
+  LEGACY_VERIFICATION_LOG_COLUMNS,
+  LEGACY_VERIFICATION_LOG_INDEXES,
+  ADDITIVE_COLUMN_UPGRADES,
+  assertSupportedLegacySchema,
+  buildVerificationLogQuery,
+  mapCompanyRow,
+  mapFactRow,
+  mapCalculationRow,
+  mapClaimCheckRow,
+  mapFindingRow,
+  mapDebateRow,
+  mapInvestigationRunRow,
+  mapVerificationLogRow,
+} from "./schema.js";
+import {
+  msUntilNextUtcDay,
+  utcDayKey,
+  type AdmissionRequest,
+  type AdmissionResult,
+  type CachedDebateEntry,
+  type LeaseCompletionRequest,
+  type LeaseFailureRequest,
+  type PublicAIStateSnapshot,
+  type PublicAIStore,
+} from "../llm/public-ai-store.js";
 import Database from "better-sqlite3";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { InvestigationRepository } from "./repository-interface.js";
 import type { Investigation } from "../../types/index.js";
-import type { Fact, Calculation, ClaimCheck, Finding, Debate, Period } from "../../../shared/types/index.js";
+import type { Fact, Calculation, ClaimCheck, Finding, Debate } from "../../../shared/types/index.js";
 import type { CompanyRow, VerificationLog, InvestigationRun } from "../../types/index.js";
-import { FactSchema, CalculationSchema, ClaimCheckSchema, FindingSchema, DebateSchema } from "../../../shared/types/index.js";
-import { VerificationLogSchema, InvestigationRunSchema } from "../../types/index.js";
 
-export class SqliteAdapter implements InvestigationRepository {
+export class SqliteAdapter implements InvestigationRepository, PublicAIStore {
   private db: Database.Database;
 
   constructor(dbPath?: string) {
     const finalPath = dbPath || resolve(process.cwd(), "data", "finvestigate.db");
     this.db = new Database(finalPath);
     this.db.pragma("journal_mode = WAL");
+    this.db.pragma("busy_timeout = 5000");
     this.db.pragma("foreign_keys = ON");
   }
 
   async init(): Promise<void> {
-    const factTableInfo = this.db.prepare("PRAGMA table_info(facts)").all() as any[];
-    const hasFactRunId = factTableInfo.some((col) => col.name === "run_id");
-    if (factTableInfo.length > 0 && !hasFactRunId) {
-      throw new Error("Legacy database requires a backed-up migration before opening.");
-    }
+    const factCols = (this.db.prepare("PRAGMA table_info(facts)").all() as { name: string }[]).map((c) => c.name);
+    const debateCols = (this.db.prepare("PRAGMA table_info(debates)").all() as { name: string }[]).map((c) => c.name);
+    assertSupportedLegacySchema(factCols, debateCols);
 
-    const debateInfo = this.db.prepare("PRAGMA table_info(debates)").all() as any[];
-    const hasDebateId = debateInfo.some((col) => col.name === "debate_id");
-    if (debateInfo.length > 0 && !hasDebateId) {
-      throw new Error("Legacy database requires a backed-up migration before opening.");
-    }
-
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS companies (
-        ticker            TEXT PRIMARY KEY,
-        cik               TEXT NOT NULL,
-        display_name      TEXT NOT NULL,
-        is_live_mode      INTEGER NOT NULL DEFAULT 0,
-        last_fetched_at   TEXT,
-        created_at        TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-
-      CREATE TABLE IF NOT EXISTS investigation_runs (
-        run_id            TEXT PRIMARY KEY,
-        company_ticker    TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        run_timestamp     TEXT NOT NULL,
-        is_live_mode      INTEGER NOT NULL DEFAULT 0,
-        is_current        INTEGER NOT NULL DEFAULT 1,
-        run_type          TEXT NOT NULL DEFAULT 'live'
-      );
-      CREATE INDEX IF NOT EXISTS idx_runs_company ON investigation_runs(company_ticker, is_current);
-
-      CREATE TABLE IF NOT EXISTS facts (
-        fact_id           TEXT NOT NULL,
-        run_id            TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker    TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        metric            TEXT NOT NULL,
-        period_label      TEXT NOT NULL,
-        period_end_date   TEXT,
-        period_kind       TEXT NOT NULL,
-        value             REAL,
-        unit              TEXT,
-        source            TEXT NOT NULL,
-        source_url        TEXT,
-        statement         TEXT,
-        line_item         TEXT,
-        accounting_def    TEXT,
-        accession_number  TEXT,
-        filing_date       TEXT,
-        source_page       TEXT,
-        reported_value    REAL,
-        normalized_value  REAL,
-        currency          TEXT,
-        type              TEXT NOT NULL DEFAULT 'FACT',
-        availability      TEXT NOT NULL DEFAULT 'available',
-        PRIMARY KEY (run_id, fact_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_facts_company_metric ON facts(company_ticker, metric);
-      CREATE INDEX IF NOT EXISTS idx_facts_run ON facts(run_id);
-
-      CREATE TABLE IF NOT EXISTS calculations (
-        calc_id           TEXT NOT NULL,
-        run_id            TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker    TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        metric            TEXT NOT NULL,
-        period_label      TEXT NOT NULL,
-        period_end_date   TEXT,
-        period_kind       TEXT NOT NULL,
-        formula           TEXT NOT NULL,
-        input_fact_ids    TEXT NOT NULL,
-        value             REAL,
-        sign_flip_label   TEXT,
-        unit              TEXT,
-        type              TEXT NOT NULL DEFAULT 'CALCULATION',
-        PRIMARY KEY (run_id, calc_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_calc_company_metric ON calculations(company_ticker, metric);
-      CREATE INDEX IF NOT EXISTS idx_calc_run ON calculations(run_id);
-
-      CREATE TABLE IF NOT EXISTS claim_checks (
-        claim_id            TEXT NOT NULL,
-        run_id              TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker      TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        quote               TEXT NOT NULL,
-        source              TEXT NOT NULL,
-        source_url          TEXT,
-        date                TEXT,
-        topic               TEXT,
-        guidance_vs_actual  TEXT NOT NULL,
-        assessment          TEXT NOT NULL,
-        type                TEXT NOT NULL DEFAULT 'CLAIM_CHECK',
-        PRIMARY KEY (run_id, claim_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_claims_run ON claim_checks(run_id);
-
-      CREATE TABLE IF NOT EXISTS findings (
-        finding_id            TEXT NOT NULL,
-        run_id                TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker        TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        claim                 TEXT NOT NULL,
-        evidence              TEXT NOT NULL,
-        observation_id        TEXT,
-        calculation_refs       TEXT NOT NULL,
-        evidence_strength     TEXT NOT NULL,
-        severity              TEXT NOT NULL,
-        status                 TEXT NOT NULL,
-        category               TEXT NOT NULL,
-        contradictory_evidence TEXT,
-        type                   TEXT NOT NULL DEFAULT 'FINDING',
-        PRIMARY KEY (run_id, finding_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_findings_company ON findings(company_ticker);
-      CREATE INDEX IF NOT EXISTS idx_findings_run ON findings(run_id);
-
-      CREATE TABLE IF NOT EXISTS debates (
-        debate_id         TEXT NOT NULL,
-        run_id            TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker    TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        investigated_at   TEXT NOT NULL DEFAULT (datetime('now')),
-        bull_case         TEXT NOT NULL,
-        bear_case         TEXT NOT NULL,
-        judge_verdict     TEXT NOT NULL,
-        mode              TEXT,
-        PRIMARY KEY (run_id, debate_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_debates_company ON debates(company_ticker);
-      CREATE INDEX IF NOT EXISTS idx_debates_run ON debates(run_id);
-
-      CREATE TABLE IF NOT EXISTS verification_log (
-        verification_id    TEXT NOT NULL,
-        run_id             TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker     TEXT NOT NULL,
-        claim_text         TEXT NOT NULL,
-        ref_id             TEXT,
-        result             TEXT NOT NULL,
-        detail             TEXT,
-        source_type        TEXT NOT NULL DEFAULT 'production',
-        surface            TEXT,
-        verification_level TEXT,
-        created_at         TEXT NOT NULL DEFAULT (datetime('now')),
-        PRIMARY KEY (run_id, verification_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_verification_log_company ON verification_log(company_ticker);
-      CREATE INDEX IF NOT EXISTS idx_verification_log_source ON verification_log(source_type);
-      CREATE INDEX IF NOT EXISTS idx_verification_log_run ON verification_log(run_id);
-      CREATE INDEX IF NOT EXISTS idx_verification_log_company ON verification_log(company_ticker);
-    `);
+    this.db.exec(SCHEMA_DDL);
+    this.db.exec(PUBLIC_AI_SCHEMA_DDL);
 
     // Ensure columns exist if tables were created previously
     try {
-      const debateTableInfo = this.db.prepare("PRAGMA table_info(debates)").all() as any[];
-      const hasMode = debateTableInfo.some((col) => col.name === "mode");
-      if (!hasMode) {
-        this.db.exec("ALTER TABLE debates ADD COLUMN mode TEXT");
-      }
-      const hasRunId = debateTableInfo.some((col) => col.name === "run_id");
-      if (!hasRunId) {
-        this.db.exec("ALTER TABLE debates ADD COLUMN run_id TEXT");
+      const debateTableCols = (this.db.prepare("PRAGMA table_info(debates)").all() as { name: string }[]).map((c) => c.name);
+      for (const col of LEGACY_DEBATE_COLUMNS) {
+        if (!debateTableCols.includes(col.name)) this.db.exec(col.sql);
       }
 
-      const tableInfo = this.db.prepare("PRAGMA table_info(verification_log)").all() as any[];
-      const hasSourceType = tableInfo.some((col) => col.name === "source_type");
-      if (!hasSourceType) {
-        this.db.exec("ALTER TABLE verification_log ADD COLUMN source_type TEXT NOT NULL DEFAULT 'production'");
+      const logTableCols = (this.db.prepare("PRAGMA table_info(verification_log)").all() as { name: string }[]).map((c) => c.name);
+      for (const col of LEGACY_VERIFICATION_LOG_COLUMNS) {
+        if (!logTableCols.includes(col.name)) this.db.exec(col.sql);
       }
-      const hasSurface = tableInfo.some((col) => col.name === "surface");
-      if (!hasSurface) {
-        this.db.exec("ALTER TABLE verification_log ADD COLUMN surface TEXT");
-      }
-      const hasVerificationLevel = tableInfo.some((col) => col.name === "verification_level");
-      if (!hasVerificationLevel) {
-        this.db.exec("ALTER TABLE verification_log ADD COLUMN verification_level TEXT");
-      }
-      const hasRunIdVerif = tableInfo.some((col) => col.name === "run_id");
-      if (!hasRunIdVerif) {
-        this.db.exec("ALTER TABLE verification_log ADD COLUMN run_id TEXT");
-      }
-      this.db.exec("CREATE INDEX IF NOT EXISTS idx_verification_log_source ON verification_log(source_type)");
-      this.db.exec("CREATE INDEX IF NOT EXISTS idx_verification_log_run ON verification_log(run_id)");
+      for (const idxSql of LEGACY_VERIFICATION_LOG_INDEXES) this.db.exec(idxSql);
     } catch {
       // Column or index already exists
     }
 
-    const columns = this.db.prepare("PRAGMA table_info(facts)").all() as {name:string}[];
-    if (!columns.some(c=>c.name==="provenance_json")) this.db.exec("ALTER TABLE facts ADD COLUMN provenance_json TEXT");
-    const runs = this.db.prepare("PRAGMA table_info(investigation_runs)").all() as {name:string}[];
-    if (!runs.some(c => c.name === "screening_json"))
-      this.db.exec("ALTER TABLE investigation_runs ADD COLUMN screening_json TEXT");
+    for (const upgrade of ADDITIVE_COLUMN_UPGRADES) {
+      const cols = this.db.prepare(`PRAGMA table_info(${upgrade.table})`).all() as { name: string }[];
+      if (!cols.some((c) => c.name === upgrade.name)) this.db.exec(upgrade.sql);
+    }
     this.db.transaction(()=>[...quarantineStatements, ...migrations].forEach(sql=>this.db.exec(sql)))();
   }
 
   async getCompany(ticker: string): Promise<CompanyRow | null> {
-    const row = this.db.prepare("SELECT * FROM companies WHERE ticker = ?").get(ticker.toUpperCase()) as any;
-    if (!row) return null;
-    return {
-      ticker: row.ticker,
-      cik: row.cik,
-      displayName: row.display_name,
-      isLiveMode: Boolean(row.is_live_mode),
-      lastFetchedAt: row.last_fetched_at,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    };
+    const row = this.db.prepare("SELECT * FROM companies WHERE ticker = ?").get(ticker.toUpperCase()) as Record<string, unknown> | undefined;
+    return row ? mapCompanyRow(row) : null;
   }
 
   async getFact(factId: string, runId?: string): Promise<Fact | null> {
-    let r: any;
-    if (runId) {
-      r = this.db.prepare("SELECT * FROM facts WHERE fact_id = ? AND run_id = ?").get(factId, runId);
-    } else {
-      r = this.db.prepare(`
-        SELECT f.* FROM facts f
-        JOIN investigation_runs r ON f.run_id = r.run_id
-        WHERE f.fact_id = ? AND r.is_current = 1
-        LIMIT 1
-      `).get(factId);
-
-    }
-    if (!r) return null;
-    return FactSchema.parse({
-      factId: r.fact_id,
-      runId: r.run_id,
-      company: r.company_ticker,
-      metric: r.metric,
-      period: { label: r.period_label, endDate: r.period_end_date, kind: r.period_kind },
-      value: r.value,
-      unit: r.unit,
-      source: r.source,
-      sourceUrl: r.source_url,
-      type: r.type,
-      availability: r.availability,
-      statement: r.statement || undefined,
-      lineItem: r.line_item || undefined,
-      accountingDefinition: r.accounting_def || undefined,
-      accessionNumber: r.accession_number || undefined,
-      filingDate: r.filing_date || undefined,
-      provenance: r.provenance_json ? JSON.parse(String(r.provenance_json)) : undefined,
-      sourcePage: r.source_page || undefined,
-      normalizedValue: r.normalized_value ?? r.value,
-    });
+    const r = runId
+      ? this.db.prepare("SELECT * FROM facts WHERE fact_id = ? AND run_id = ?").get(factId, runId)
+      : this.db.prepare(`
+          SELECT f.* FROM facts f
+          JOIN investigation_runs r ON f.run_id = r.run_id
+          WHERE f.fact_id = ? AND r.is_current = 1
+          LIMIT 1
+        `).get(factId);
+    return r ? mapFactRow(r as Record<string, unknown>) : null;
   }
 
   async getCalculation(calcId: string, runId?: string): Promise<Calculation | null> {
-    let r: any;
-    if (runId) {
-      r = this.db.prepare("SELECT * FROM calculations WHERE calc_id = ? AND run_id = ?").get(calcId, runId);
-    } else {
-      r = this.db.prepare(`
-        SELECT c.* FROM calculations c
-        JOIN investigation_runs r ON c.run_id = r.run_id
-        WHERE c.calc_id = ? AND r.is_current = 1
-        LIMIT 1
-      `).get(calcId);
-
-    }
-    if (!r) return null;
-    return CalculationSchema.parse({
-      calcId: r.calc_id,
-      runId: r.run_id,
-      company: r.company_ticker,
-      metric: r.metric,
-      period: { label: r.period_label, endDate: r.period_end_date, kind: r.period_kind },
-      formula: r.formula,
-      inputFactIds: JSON.parse(r.input_fact_ids),
-      value: r.value,
-      unit: r.unit,
-      type: r.type,
-    });
+    const r = runId
+      ? this.db.prepare("SELECT * FROM calculations WHERE calc_id = ? AND run_id = ?").get(calcId, runId)
+      : this.db.prepare(`
+          SELECT c.* FROM calculations c
+          JOIN investigation_runs r ON c.run_id = r.run_id
+          WHERE c.calc_id = ? AND r.is_current = 1
+          LIMIT 1
+        `).get(calcId);
+    return r ? mapCalculationRow(r as Record<string, unknown>) : null;
   }
 
   async logVerification(log: Omit<VerificationLog, "id" | "createdAt">): Promise<void> {
@@ -340,44 +156,9 @@ export class SqliteAdapter implements InvestigationRepository {
   }
 
   async getVerificationLogs(ticker?: string, sourceType?: "production" | "adversarial", runId?: string): Promise<VerificationLog[]> {
-    let sql = "SELECT * FROM verification_log";
-    const conditions: string[] = ["NOT EXISTS (SELECT 1 FROM demo_verification_backup b WHERE b.verification_id=verification_log.verification_id AND b.run_id=verification_log.run_id AND b.company_ticker=verification_log.company_ticker)"];
-    const params: any[] = [];
-
-    if (ticker) {
-      conditions.push("company_ticker = ?");
-      params.push(ticker.toUpperCase());
-    }
-    if (sourceType) {
-      conditions.push("source_type = ?");
-      params.push(sourceType);
-    }
-    if (runId) {
-      conditions.push("run_id = ?");
-      params.push(runId);
-    }
-
-    if (conditions.length > 0) {
-      sql += ` WHERE ${conditions.join(" AND ")}`;
-    }
-    sql += " ORDER BY created_at DESC";
-
-    const rows = this.db.prepare(sql).all(...params) as any[];
-    return rows.map((r) =>
-      VerificationLogSchema.parse({
-        id: r.verification_id,
-        companyTicker: r.company_ticker,
-        claimText: r.claim_text,
-        refId: r.ref_id,
-        result: r.result,
-        detail: r.detail,
-        sourceType: r.source_type || "production",
-        surface: r.surface || null,
-        verificationLevel: r.verification_level || null,
-        runId: r.run_id || null,
-        createdAt: r.created_at,
-      })
-    );
+    const { sql, params } = buildVerificationLogQuery(ticker, sourceType, runId);
+    const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
+    return rows.map(mapVerificationLogRow);
   }
 
   async isCacheStale(ticker: string, ttlDays: number): Promise<boolean> {
@@ -427,85 +208,20 @@ export class SqliteAdapter implements InvestigationRepository {
     const screening = JSON.parse(String(snapshot.screening_json ?? "null")) ?? undefined;
 
     // Load Facts filtered by run_id
-    const factRows = this.db.prepare("SELECT * FROM facts WHERE company_ticker = ? AND run_id = ?").all(normalized, targetRunId) as any[];
-    const facts: Fact[] = factRows.map((r) =>
-      FactSchema.parse({
-        factId: r.fact_id,
-        runId: r.run_id,
-        company: r.company_ticker,
-        metric: r.metric,
-        period: { label: r.period_label, endDate: r.period_end_date, kind: r.period_kind },
-        value: r.value,
-        unit: r.unit,
-        source: r.source,
-        sourceUrl: r.source_url,
-        type: r.type,
-        availability: r.availability,
-        statement: r.statement || undefined,
-        lineItem: r.line_item || undefined,
-        accountingDefinition: r.accounting_def || undefined,
-        accessionNumber: r.accession_number || undefined,
-        filingDate: r.filing_date || undefined,
-        provenance: r.provenance_json ? JSON.parse(String(r.provenance_json)) : undefined,
-        sourcePage: r.source_page || undefined,
-        normalizedValue: r.normalized_value ?? r.value,
-      })
-    );
+    const factRows = this.db.prepare("SELECT * FROM facts WHERE company_ticker = ? AND run_id = ?").all(normalized, targetRunId) as Record<string, unknown>[];
+    const facts: Fact[] = factRows.map(mapFactRow);
 
     // Load Calculations filtered by run_id
-    const calcRows = this.db.prepare("SELECT * FROM calculations WHERE company_ticker = ? AND run_id = ?").all(normalized, targetRunId) as any[];
-    const calculations: Calculation[] = calcRows.map((r) =>
-      CalculationSchema.parse({
-        calcId: r.calc_id,
-        runId: r.run_id,
-        company: r.company_ticker,
-        metric: r.metric,
-        period: { label: r.period_label, endDate: r.period_end_date, kind: r.period_kind },
-        formula: r.formula,
-        inputFactIds: JSON.parse(r.input_fact_ids),
-        value: r.value,
-        unit: r.unit,
-        type: r.type,
-      })
-    );
+    const calcRows = this.db.prepare("SELECT * FROM calculations WHERE company_ticker = ? AND run_id = ?").all(normalized, targetRunId) as Record<string, unknown>[];
+    const calculations: Calculation[] = calcRows.map(mapCalculationRow);
 
     // Load Claim Checks filtered by run_id
-    const claimRows = this.db.prepare("SELECT * FROM claim_checks WHERE company_ticker = ? AND run_id = ?").all(normalized, targetRunId) as any[];
-    const claimChecks: ClaimCheck[] = claimRows.map((r) =>
-      ClaimCheckSchema.parse({
-        claimId: r.claim_id,
-        runId: r.run_id,
-        company: r.company_ticker,
-        quote: r.quote,
-        source: r.source,
-        sourceUrl: r.source_url,
-        date: r.date,
-        topic: r.topic,
-        guidanceVsActual: JSON.parse(r.guidance_vs_actual),
-        assessment: r.assessment,
-        type: r.type,
-      })
-    );
+    const claimRows = this.db.prepare("SELECT * FROM claim_checks WHERE company_ticker = ? AND run_id = ?").all(normalized, targetRunId) as Record<string, unknown>[];
+    const claimChecks: ClaimCheck[] = claimRows.map(mapClaimCheckRow);
 
     // Load Findings filtered by run_id
-    const findingRows = this.db.prepare("SELECT * FROM findings WHERE company_ticker = ? AND run_id = ?").all(normalized, targetRunId) as any[];
-    const findings: Finding[] = findingRows.map((r) =>
-      FindingSchema.parse({
-        findingId: r.finding_id,
-        runId: r.run_id,
-        company: r.company_ticker,
-        claim: r.claim,
-        evidence: JSON.parse(r.evidence),
-        observationId: r.observation_id,
-        calculationRefs: JSON.parse(r.calculation_refs),
-        evidenceStrength: r.evidence_strength,
-        severity: r.severity,
-        status: r.status,
-        category: r.category,
-        contradictoryEvidence: r.contradictory_evidence,
-        type: r.type,
-      })
-    );
+    const findingRows = this.db.prepare("SELECT * FROM findings WHERE company_ticker = ? AND run_id = ?").all(normalized, targetRunId) as Record<string, unknown>[];
+    const findings: Finding[] = findingRows.map(mapFindingRow);
 
     // Load Latest Debate for this run
     const debate = await this.getLatestDebate(normalized, targetRunId);
@@ -528,60 +244,35 @@ export class SqliteAdapter implements InvestigationRepository {
   }
 
   async getLatestDebate(ticker: string, runId?: string): Promise<Debate | null> {
-    let row: any;
+    let row: Record<string, unknown> | undefined;
     if (runId) {
       row = this.db.prepare(
         "SELECT * FROM debates WHERE company_ticker = ? AND run_id = ? ORDER BY investigated_at DESC LIMIT 1"
-      ).get(ticker.toUpperCase(), runId);
+      ).get(ticker.toUpperCase(), runId) as Record<string, unknown> | undefined;
     }
     if (!row) {
       row = this.db.prepare(
         "SELECT * FROM debates WHERE company_ticker = ? AND run_id IN (SELECT run_id FROM investigation_runs WHERE is_current=1) LIMIT 1"
-      ).get(ticker.toUpperCase());
+      ).get(ticker.toUpperCase()) as Record<string, unknown> | undefined;
     }
 
-    if (!row) return null;
-
-    return DebateSchema.parse({
-      bullCase: JSON.parse(row.bull_case),
-      bearCase: JSON.parse(row.bear_case),
-      judgeVerdict: JSON.parse(row.judge_verdict),
-      mode: row.mode || undefined,
-      runId: row.run_id || undefined,
-    });
+    return row ? mapDebateRow(row) : null;
   }
 
   async getDebateHistory(ticker: string): Promise<Debate[]> {
     const rows = this.db.prepare(
       "SELECT * FROM debates WHERE company_ticker = ? ORDER BY investigated_at DESC"
-    ).all(ticker.toUpperCase()) as any[];
+    ).all(ticker.toUpperCase()) as Record<string, unknown>[];
 
-    return rows.map((row) =>
-      DebateSchema.parse({
-        bullCase: JSON.parse(row.bull_case),
-        bearCase: JSON.parse(row.bear_case),
-        judgeVerdict: JSON.parse(row.judge_verdict),
-        mode: row.mode || undefined,
-        runId: row.run_id || undefined,
-      })
-    );
+    return rows.map(mapDebateRow);
   }
 
   async getInvestigationRuns(ticker: string): Promise<InvestigationRun[]> {
     const rows = this.db.prepare(
       "SELECT * FROM investigation_runs WHERE company_ticker = ? ORDER BY run_timestamp DESC, rowid DESC"
-    ).all(ticker.toUpperCase()) as any[];
+    ).all(ticker.toUpperCase()) as Record<string, unknown>[];
 
-    return rows.map((r) =>
-      InvestigationRunSchema.parse({
-        runId: r.run_id,
-        companyTicker: r.company_ticker,
-        runTimestamp: r.run_timestamp,
-        isLiveMode: Boolean(r.is_live_mode),
-        isCurrent: Boolean(r.is_current),
-        runType: r.run_type,
-      })
-    );
+    return rows.map(mapInvestigationRunRow);
   }
 
   async seedCuratedData(): Promise<void> {
@@ -590,6 +281,327 @@ export class SqliteAdapter implements InvestigationRepository {
       if (await this.getCompany(ticker)) continue;
       await this.saveInvestigation(await runFullPipeline(ticker),{isSeed:true,runId:"filing-v4-"+ticker,expectedCurrent:null,publish:true});
     }
+  }
+
+  async readPublicDebateCache(cacheKey: string): Promise<string | null> {
+    const row = this.db
+      .prepare("SELECT response_json FROM ai_debate_cache WHERE cache_key = ?")
+      .get(cacheKey) as { response_json?: unknown } | undefined;
+    return typeof row?.response_json === "string" ? row.response_json : null;
+  }
+
+  async readLatestPublicDebateCacheForRun(company: string, runId: string): Promise<string | null> {
+    const row = this.db
+      .prepare(
+        "SELECT response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? ORDER BY updated_at DESC LIMIT 1",
+      )
+      .get(company.toUpperCase(), runId) as { response_json?: unknown } | undefined;
+    return typeof row?.response_json === "string" ? row.response_json : null;
+  }
+
+  async readRecentPublicDebateCacheEntriesForRun(
+    company: string,
+    runId: string,
+    limit = 10,
+  ): Promise<CachedDebateEntry[]> {
+    const safeLimit = Math.max(1, Math.min(25, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        "SELECT cache_key, fingerprint_json, response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? ORDER BY updated_at DESC LIMIT ?",
+      )
+      .all(company.toUpperCase(), runId, safeLimit) as Array<{
+      cache_key?: unknown;
+      fingerprint_json?: unknown;
+      response_json?: unknown;
+    }>;
+    return rows
+      .filter(
+        (r): r is { cache_key: string; fingerprint_json: string; response_json: string } =>
+          typeof r.cache_key === "string" &&
+          typeof r.fingerprint_json === "string" &&
+          typeof r.response_json === "string",
+      )
+      .map((r) => ({
+        cacheKey: r.cache_key,
+        fingerprintJson: r.fingerprint_json,
+        responseJson: r.response_json,
+      }));
+  }
+
+  async getPublicAIState(cacheKey: string, nowMs = Date.now()): Promise<PublicAIStateSnapshot> {
+    const day = utcDayKey(nowMs);
+    const cacheRow = this.db
+      .prepare("SELECT cache_key, fingerprint_json, response_json FROM ai_debate_cache WHERE cache_key = ?")
+      .get(cacheKey) as { cache_key?: unknown; fingerprint_json?: unknown; response_json?: unknown } | undefined;
+    const leaseRow = this.db
+      .prepare("SELECT state, expires_at FROM ai_debate_leases WHERE cache_key = ?")
+      .get(cacheKey) as { state?: string; expires_at?: number } | undefined;
+    const dailyRow = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM ai_budget_ledger WHERE scope_type = 'global_run' AND scope_key = 'public' AND window_day = ?")
+      .get(day) as { cnt?: number };
+    const activeRow = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM ai_debate_leases WHERE state = 'running' AND expires_at > ?")
+      .get(nowMs) as { cnt?: number };
+    return {
+      cachedResponseJson: typeof cacheRow?.response_json === "string" ? cacheRow.response_json : null,
+      cachedFingerprintJson: typeof cacheRow?.fingerprint_json === "string" ? cacheRow.fingerprint_json : null,
+      cachedCacheKey: typeof cacheRow?.cache_key === "string" ? cacheRow.cache_key : null,
+      activeLeaseRetryAfterMs:
+        leaseRow?.state === "running" && Number(leaseRow.expires_at) > nowMs
+          ? Math.max(1_000, Number(leaseRow.expires_at) - nowMs)
+          : null,
+      globalDailyUsed: Number(dailyRow?.cnt ?? 0),
+      globalActiveLeases: Number(activeRow?.cnt ?? 0),
+    };
+  }
+
+  async acquirePublicDebateAdmission(req: AdmissionRequest): Promise<AdmissionResult> {
+    const day = utcDayKey(req.nowMs);
+    const minuteAgo = req.nowMs - 60_000;
+    const run = this.db.transaction((): AdmissionResult => {
+      // 1. Concurrent cache hits never consume model quota.
+      const cached = this.db
+        .prepare("SELECT cache_key, fingerprint_json, response_json FROM ai_debate_cache WHERE cache_key = ?")
+        .get(req.cacheKey) as { cache_key?: unknown; fingerprint_json?: unknown; response_json?: unknown } | undefined;
+      if (typeof cached?.response_json === "string") {
+        return {
+          kind: "cache_hit",
+          responseJson: cached.response_json,
+          cacheKey: typeof cached.cache_key === "string" ? cached.cache_key : req.cacheKey,
+          fingerprintJson: typeof cached.fingerprint_json === "string" ? cached.fingerprint_json : "",
+        };
+      }
+
+      // 2. Active lease check (prevents duplicate dispatch across instances).
+      const lease = this.db
+        .prepare("SELECT generation, state, expires_at FROM ai_debate_leases WHERE cache_key = ?")
+        .get(req.cacheKey) as { generation?: number; state?: string; expires_at?: number } | undefined;
+      if (lease?.state === "running" && Number(lease.expires_at) > req.nowMs) {
+        return { kind: "already_running", retryAfterMs: Math.max(1_000, Number(lease.expires_at) - req.nowMs) };
+      }
+
+      // 3. Global concurrency cap across active unexpired leases.
+      const activeCount = Number(
+        (this.db
+          .prepare("SELECT COUNT(*) AS cnt FROM ai_debate_leases WHERE state = 'running' AND expires_at > ?")
+          .get(req.nowMs) as { cnt: number }).cnt,
+      );
+      if (activeCount >= req.globalConcurrencyCap) {
+        return { kind: "busy", retryAfterMs: 5_000 };
+      }
+
+      // 4. Non-bypassable global daily run cap (independent of client/IP).
+      const globalDailyUsed = Number(
+        (this.db
+          .prepare("SELECT COUNT(*) AS cnt FROM ai_budget_ledger WHERE scope_type = 'global_run' AND scope_key = 'public' AND window_day = ?")
+          .get(day) as { cnt: number }).cnt,
+      );
+      if (globalDailyUsed >= req.globalDailyCap) {
+        return { kind: "daily_budget_exhausted", retryAfterMs: msUntilNextUtcDay(req.nowMs) };
+      }
+
+      // 5. Optional best-effort per-client cap when a trustworthy identifier exists.
+      if (req.clientKey && req.clientDailyCap && req.clientDailyCap > 0) {
+        const clientUsed = Number(
+          (this.db
+            .prepare("SELECT COUNT(*) AS cnt FROM ai_budget_ledger WHERE scope_type = 'client_run' AND scope_key = ? AND window_day = ?")
+            .get(req.clientKey, day) as { cnt: number }).cnt,
+        );
+        if (clientUsed >= req.clientDailyCap) {
+          return { kind: "client_budget_exhausted", retryAfterMs: msUntilNextUtcDay(req.nowMs) };
+        }
+      }
+
+      // 6. Per-model daily & rolling-minute request/token caps (accounts for shared models across stages).
+      const pending = new Map<string, { reqs: number; tokens: number }>();
+      for (const stage of req.stages) {
+        const acc = pending.get(stage.modelKey) ?? { reqs: 0, tokens: 0 };
+        acc.reqs += 1;
+        acc.tokens += stage.estimatedTokens;
+        pending.set(stage.modelKey, acc);
+
+        const dayRow = this.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt, COALESCE(SUM(tokens), 0) AS tok FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND window_day = ?",
+          )
+          .get(stage.modelKey, day) as { cnt: number; tok: number };
+        if (Number(dayRow.cnt) + acc.reqs > stage.dailyRequestCap) {
+          return {
+            kind: "model_budget_exhausted",
+            modelKey: stage.modelKey,
+            retryAfterMs: msUntilNextUtcDay(req.nowMs),
+          };
+        }
+        if (stage.dailyTokenCap !== null && Number(dayRow.tok) + acc.tokens > stage.dailyTokenCap) {
+          return {
+            kind: "model_budget_exhausted",
+            modelKey: stage.modelKey,
+            retryAfterMs: msUntilNextUtcDay(req.nowMs),
+          };
+        }
+
+        const minRow = this.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt, COALESCE(SUM(tokens), 0) AS tok FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND created_at > ?",
+          )
+          .get(stage.modelKey, minuteAgo) as { cnt: number; tok: number };
+        if (
+          Number(minRow.cnt) + acc.reqs > stage.minuteRequestCap ||
+          Number(minRow.tok) + acc.tokens > stage.minuteTokenCap
+        ) {
+          const oldest = this.db
+            .prepare(
+              "SELECT MIN(created_at) AS min_at FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND created_at > ?",
+            )
+            .get(stage.modelKey, minuteAgo) as { min_at?: number | null };
+          const waitMs = oldest?.min_at ? Math.max(1_000, Number(oldest.min_at) + 60_000 - req.nowMs) : 60_000;
+          return { kind: "model_budget_exhausted", modelKey: stage.modelKey, retryAfterMs: waitMs };
+        }
+      }
+
+      // 7. All checks passed: acquire fenced lease and insert non-refundable ledger reservations atomically.
+      const generation = Number(lease?.generation ?? 0) + 1;
+      const leaseToken = randomUUID();
+      const expiresAt = req.nowMs + req.leaseMs;
+
+      this.db
+        .prepare(
+          `INSERT INTO ai_debate_leases (cache_key, lease_token, generation, state, expires_at, started_at, updated_at, failure_code, retry_after_ms)
+           VALUES (?, ?, ?, 'running', ?, ?, ?, NULL, NULL)
+           ON CONFLICT(cache_key) DO UPDATE SET
+             lease_token = excluded.lease_token,
+             generation = excluded.generation,
+             state = 'running',
+             expires_at = excluded.expires_at,
+             started_at = excluded.started_at,
+             updated_at = excluded.updated_at,
+             failure_code = NULL,
+             retry_after_ms = NULL`,
+        )
+        .run(req.cacheKey, leaseToken, generation, expiresAt, req.nowMs, req.nowMs);
+
+      const insertLedger = this.db.prepare(
+        `INSERT INTO ai_budget_ledger (entry_id, scope_type, scope_key, window_day, created_at, tokens, cache_key, generation, state)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved')`,
+      );
+      insertLedger.run(randomUUID(), "global_run", "public", day, req.nowMs, 0, req.cacheKey, generation);
+      if (req.clientKey && req.clientDailyCap && req.clientDailyCap > 0) {
+        insertLedger.run(randomUUID(), "client_run", req.clientKey, day, req.nowMs, 0, req.cacheKey, generation);
+      }
+      for (const stage of req.stages) {
+        insertLedger.run(
+          randomUUID(),
+          "model_req",
+          stage.modelKey,
+          day,
+          req.nowMs,
+          stage.estimatedTokens,
+          req.cacheKey,
+          generation,
+        );
+      }
+
+      return { kind: "admitted", leaseToken, generation, expiresAt };
+    });
+    return run.immediate();
+  }
+
+  async completePublicDebateLease(
+    req: LeaseCompletionRequest,
+  ): Promise<{ committed: boolean; reason?: "fenced" | "expired" }> {
+    const commit = this.db.transaction((): { committed: boolean; reason?: "fenced" | "expired" } => {
+      const lease = this.db
+        .prepare("SELECT lease_token, generation, state, expires_at FROM ai_debate_leases WHERE cache_key = ?")
+        .get(req.cacheKey) as
+        | { lease_token?: string; generation?: number; state?: string; expires_at?: number }
+        | undefined;
+      if (
+        !lease ||
+        lease.state !== "running" ||
+        lease.lease_token !== req.leaseToken ||
+        Number(lease.generation) !== req.generation
+      ) {
+        return { committed: false, reason: "fenced" };
+      }
+      if (Number(lease.expires_at) <= req.nowMs) {
+        return { committed: false, reason: "expired" };
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO ai_debate_cache (cache_key, company_ticker, run_id, fingerprint_json, response_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(cache_key) DO UPDATE SET
+             response_json = excluded.response_json,
+             fingerprint_json = excluded.fingerprint_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          req.cacheKey,
+          req.company.toUpperCase(),
+          req.runId,
+          req.fingerprintJson,
+          req.responseJson,
+          req.nowMs,
+          req.nowMs,
+        );
+
+      this.db
+        .prepare(
+          "UPDATE ai_debate_leases SET state = 'completed', updated_at = ?, failure_code = NULL, retry_after_ms = NULL WHERE cache_key = ? AND generation = ? AND lease_token = ?",
+        )
+        .run(req.nowMs, req.cacheKey, req.generation, req.leaseToken);
+
+      this.db
+        .prepare("UPDATE ai_budget_ledger SET state = 'settled' WHERE cache_key = ? AND generation = ?")
+        .run(req.cacheKey, req.generation);
+
+      // Reconcile actual tokens only upward (never refund below conservative reservation if usage unknown/missing).
+      if (req.stageActualTokens?.length) {
+        const modelRows = this.db
+          .prepare(
+            "SELECT entry_id, scope_key, tokens FROM ai_budget_ledger WHERE cache_key = ? AND generation = ? AND scope_type = 'model_req' ORDER BY rowid ASC",
+          )
+          .all(req.cacheKey, req.generation) as { entry_id: string; scope_key: string; tokens: number }[];
+        const usedIds = new Set<string>();
+        const upd = this.db.prepare("UPDATE ai_budget_ledger SET tokens = ? WHERE entry_id = ?");
+        for (const s of req.stageActualTokens) {
+          if (typeof s.actualTokens !== "number" || !Number.isSafeInteger(s.actualTokens) || s.actualTokens <= 0) continue;
+          const match = modelRows.find((r) => r.scope_key === s.modelKey && !usedIds.has(r.entry_id));
+          if (match) {
+            usedIds.add(match.entry_id);
+            if (s.actualTokens > match.tokens) upd.run(s.actualTokens, match.entry_id);
+          }
+        }
+      }
+
+      return { committed: true };
+    });
+    return commit.immediate();
+  }
+
+  async failPublicDebateLease(req: LeaseFailureRequest): Promise<{ updated: boolean }> {
+    const fail = this.db.transaction((): { updated: boolean } => {
+      const res = this.db
+        .prepare(
+          "UPDATE ai_debate_leases SET state = 'failed', updated_at = ?, failure_code = ?, retry_after_ms = ? WHERE cache_key = ? AND generation = ? AND lease_token = ? AND state = 'running'",
+        )
+        .run(
+          req.nowMs,
+          req.failureCode.slice(0, 64),
+          req.retryAfterMs ?? null,
+          req.cacheKey,
+          req.generation,
+          req.leaseToken,
+        );
+      if (res.changes === 0) return { updated: false };
+      // No refund after dispatch: ledger rows remain counted against daily/minute limits.
+      this.db
+        .prepare("UPDATE ai_budget_ledger SET state = 'failed_consumed' WHERE cache_key = ? AND generation = ?")
+        .run(req.cacheKey, req.generation);
+      return { updated: true };
+    });
+    return fail.immediate();
   }
 
   async close(): Promise<void> {

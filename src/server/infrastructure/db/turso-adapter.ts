@@ -1,26 +1,75 @@
 import { CURRENT_SQL, PUBLISHED_SQL, VERSIONS_SQL, migrations, versionList, preparePublication, freshEnough } from "./publication.js";
 import type { SaveOptions } from "./repository-interface.js";
 import {quarantineStatements} from "./fixture-quarantine.js";
+import {
+  SCHEMA_DDL,
+  PUBLIC_AI_SCHEMA_DDL,
+  LEGACY_DEBATE_COLUMNS,
+  LEGACY_VERIFICATION_LOG_COLUMNS,
+  LEGACY_VERIFICATION_LOG_INDEXES,
+  ADDITIVE_COLUMN_UPGRADES,
+  assertSupportedLegacySchema,
+  buildVerificationLogQuery,
+  mapCompanyRow,
+  mapFactRow,
+  mapCalculationRow,
+  mapClaimCheckRow,
+  mapFindingRow,
+  mapDebateRow,
+  mapInvestigationRunRow,
+  mapVerificationLogRow,
+} from "./schema.js";
+import {
+  msUntilNextUtcDay,
+  utcDayKey,
+  type AdmissionRequest,
+  type AdmissionResult,
+  type CachedDebateEntry,
+  type LeaseCompletionRequest,
+  type LeaseFailureRequest,
+  type PublicAIStateSnapshot,
+  type PublicAIStore,
+} from "../llm/public-ai-store.js";
 import { createClient, type Client } from "@libsql/client";
-import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { InvestigationRepository } from "./repository-interface.js";
 import type { Investigation, CompanyRow, VerificationLog, InvestigationRun } from "../../types/index.js";
-import type { Fact, Calculation, ClaimCheck, Finding, Debate, Period } from "../../../shared/types/index.js";
-import { FactSchema, CalculationSchema, ClaimCheckSchema, FindingSchema, DebateSchema } from "../../../shared/types/index.js";
-import { VerificationLogSchema, InvestigationRunSchema } from "../../types/index.js";
+import type { Fact, Calculation, ClaimCheck, Finding, Debate } from "../../../shared/types/index.js";
 
 export interface TursoConfig {
   url: string;
   authToken?: string;
 }
 
-export class TursoAdapter implements InvestigationRepository {
+const localFileLocks = new Map<string, Promise<void>>();
+
+async function withLocalFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = localFileLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => gate);
+  localFileLocks.set(key, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (localFileLocks.get(key) === chained) localFileLocks.delete(key);
+  }
+}
+
+export class TursoAdapter implements InvestigationRepository, PublicAIStore {
   private client: Client;
+  private readonly isLocalFile: boolean;
+  private readonly localLockKey: string | null;
 
   constructor(config?: TursoConfig) {
-    const url = config?.url || process.env.TURSO_DATABASE_URL || "file:data/finvestigate.db";
-    const authToken = config?.authToken || process.env.TURSO_AUTH_TOKEN;
+    const url = config?.url || "file:data/finvestigate.db";
+    const authToken = config?.authToken;
+    this.isLocalFile = url.startsWith("file:");
+    this.localLockKey = this.isLocalFile && !url.includes(":memory:") ? url : null;
     this.client = createClient({ url, authToken });
   }
 
@@ -31,203 +80,75 @@ export class TursoAdapter implements InvestigationRepository {
     return this.client;
   }
 
+  // Hosted cold starts must never migrate an existing 1.0 or unrelated database.
+  async initDedicated(): Promise<void> {
+    try {
+      // On local file: libSQL handles, avoid a synchronous C busy_timeout that would
+      // block the single Node event loop while another async transaction commits.
+      await this.client.execute(this.isLocalFile ? "PRAGMA busy_timeout = 0;" : "PRAGMA busy_timeout = 5000;");
+    } catch {
+      // Ignored if remote environment handles PRAGMAs differently
+    }
+    const objects = await this.client.execute(
+      "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*' AND name NOT GLOB 'libsql_*'"
+    );
+    if (objects.rows.length && !objects.rows.some(row => row.name === "finvestigate_v2_schema"))
+      throw Error("Expected an empty database or a Finvestigate 2.0 database.");
+    await this.client.execute("CREATE TABLE IF NOT EXISTS finvestigate_v2_schema (version INTEGER PRIMARY KEY)");
+    const stamp = await this.client.execute("SELECT MAX(version) AS version FROM finvestigate_v2_schema");
+    const version = Number(stamp.rows[0]?.version ?? 0);
+    if (version > 2) throw Error("This database requires a newer server.");
+    if (version === 2) return;
+    if (version === 1) {
+      await this.client.executeMultiple(PUBLIC_AI_SCHEMA_DDL);
+      await this.client.execute("INSERT OR IGNORE INTO finvestigate_v2_schema(version) VALUES (2)");
+      return;
+    }
+    await this.init();
+    await this.client.execute("INSERT OR IGNORE INTO finvestigate_v2_schema(version) VALUES (1)");
+    await this.client.execute("INSERT OR IGNORE INTO finvestigate_v2_schema(version) VALUES (2)");
+  }
+
   async init(): Promise<void> {
     // Enable foreign keys
     try {
+      await this.client.execute(this.isLocalFile ? "PRAGMA busy_timeout = 0;" : "PRAGMA busy_timeout = 5000;");
       await this.client.execute("PRAGMA foreign_keys = ON;");
     } catch {
       // Ignored if remote environment handles PRAGMAs differently
     }
 
     const factTableInfo = await this.client.execute("PRAGMA table_info(facts)");
-    const hasFactRunId = factTableInfo.rows.some((col: any) => col.name === "run_id");
-    if (factTableInfo.rows.length > 0 && !hasFactRunId) {
-      throw new Error("Legacy database requires a backed-up migration before opening.");
-    }
-
     const debateInfo = await this.client.execute("PRAGMA table_info(debates)");
-    const hasDebateId = debateInfo.rows.some((col: any) => col.name === "debate_id");
-    if (debateInfo.rows.length > 0 && !hasDebateId) {
-      throw new Error("Legacy database requires a backed-up migration before opening.");
-    }
+    assertSupportedLegacySchema(
+      factTableInfo.rows.map((col) => String(col.name)),
+      debateInfo.rows.map((col) => String(col.name)),
+    );
 
     // DDL: Create tables and indexes preserving exact relational schema
-    await this.client.executeMultiple(`
-      CREATE TABLE IF NOT EXISTS companies (
-        ticker            TEXT PRIMARY KEY,
-        cik               TEXT NOT NULL,
-        display_name      TEXT NOT NULL,
-        is_live_mode      INTEGER NOT NULL DEFAULT 0,
-        last_fetched_at   TEXT,
-        created_at        TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-
-      CREATE TABLE IF NOT EXISTS investigation_runs (
-        run_id            TEXT PRIMARY KEY,
-        company_ticker    TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        run_timestamp     TEXT NOT NULL,
-        is_live_mode      INTEGER NOT NULL DEFAULT 0,
-        is_current        INTEGER NOT NULL DEFAULT 1,
-        run_type          TEXT NOT NULL DEFAULT 'live'
-      );
-      CREATE INDEX IF NOT EXISTS idx_runs_company ON investigation_runs(company_ticker, is_current);
-
-      CREATE TABLE IF NOT EXISTS facts (
-        fact_id           TEXT NOT NULL,
-        run_id            TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker    TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        metric            TEXT NOT NULL,
-        period_label      TEXT NOT NULL,
-        period_end_date   TEXT,
-        period_kind       TEXT NOT NULL,
-        value             REAL,
-        unit              TEXT,
-        source            TEXT NOT NULL,
-        source_url        TEXT,
-        statement         TEXT,
-        line_item         TEXT,
-        accounting_def    TEXT,
-        accession_number  TEXT,
-        filing_date       TEXT,
-        source_page       TEXT,
-        reported_value    REAL,
-        normalized_value  REAL,
-        currency          TEXT,
-        type              TEXT NOT NULL DEFAULT 'FACT',
-        availability      TEXT NOT NULL DEFAULT 'available',
-        PRIMARY KEY (run_id, fact_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_facts_company_metric ON facts(company_ticker, metric);
-      CREATE INDEX IF NOT EXISTS idx_facts_run ON facts(run_id);
-
-      CREATE TABLE IF NOT EXISTS calculations (
-        calc_id           TEXT NOT NULL,
-        run_id            TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker    TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        metric            TEXT NOT NULL,
-        period_label      TEXT NOT NULL,
-        period_end_date   TEXT,
-        period_kind       TEXT NOT NULL,
-        formula           TEXT NOT NULL,
-        input_fact_ids    TEXT NOT NULL,
-        value             REAL,
-        sign_flip_label   TEXT,
-        unit              TEXT,
-        type              TEXT NOT NULL DEFAULT 'CALCULATION',
-        PRIMARY KEY (run_id, calc_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_calc_company_metric ON calculations(company_ticker, metric);
-      CREATE INDEX IF NOT EXISTS idx_calc_run ON calculations(run_id);
-
-      CREATE TABLE IF NOT EXISTS claim_checks (
-        claim_id            TEXT NOT NULL,
-        run_id              TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker      TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        quote               TEXT NOT NULL,
-        source              TEXT NOT NULL,
-        source_url          TEXT,
-        date                TEXT,
-        topic               TEXT,
-        guidance_vs_actual  TEXT NOT NULL,
-        assessment          TEXT NOT NULL,
-        type                TEXT NOT NULL DEFAULT 'CLAIM_CHECK',
-        PRIMARY KEY (run_id, claim_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_claims_run ON claim_checks(run_id);
-
-      CREATE TABLE IF NOT EXISTS findings (
-        finding_id            TEXT NOT NULL,
-        run_id                TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker        TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        claim                 TEXT NOT NULL,
-        evidence              TEXT NOT NULL,
-        observation_id        TEXT,
-        calculation_refs       TEXT NOT NULL,
-        evidence_strength     TEXT NOT NULL,
-        severity              TEXT NOT NULL,
-        status                 TEXT NOT NULL,
-        category               TEXT NOT NULL,
-        contradictory_evidence TEXT,
-        type                   TEXT NOT NULL DEFAULT 'FINDING',
-        PRIMARY KEY (run_id, finding_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_findings_company ON findings(company_ticker);
-      CREATE INDEX IF NOT EXISTS idx_findings_run ON findings(run_id);
-
-      CREATE TABLE IF NOT EXISTS debates (
-        debate_id         TEXT NOT NULL,
-        run_id            TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker    TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
-        investigated_at   TEXT NOT NULL DEFAULT (datetime('now')),
-        bull_case         TEXT NOT NULL,
-        bear_case         TEXT NOT NULL,
-        judge_verdict     TEXT NOT NULL,
-        mode              TEXT,
-        PRIMARY KEY (run_id, debate_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_debates_company ON debates(company_ticker);
-      CREATE INDEX IF NOT EXISTS idx_debates_run ON debates(run_id);
-
-      CREATE TABLE IF NOT EXISTS verification_log (
-        verification_id    TEXT NOT NULL,
-        run_id             TEXT NOT NULL REFERENCES investigation_runs(run_id) ON DELETE CASCADE,
-        company_ticker     TEXT NOT NULL,
-        claim_text         TEXT NOT NULL,
-        ref_id             TEXT,
-        result             TEXT NOT NULL,
-        detail             TEXT,
-        source_type        TEXT NOT NULL DEFAULT 'production',
-        surface            TEXT,
-        verification_level TEXT,
-        created_at         TEXT NOT NULL DEFAULT (datetime('now')),
-        PRIMARY KEY (run_id, verification_id)
-      );
-      CREATE INDEX IF NOT EXISTS idx_verification_log_company ON verification_log(company_ticker);
-      CREATE INDEX IF NOT EXISTS idx_verification_log_source ON verification_log(source_type);
-      CREATE INDEX IF NOT EXISTS idx_verification_log_run ON verification_log(run_id);
-    `);
+    await this.client.executeMultiple(SCHEMA_DDL);
+    await this.client.executeMultiple(PUBLIC_AI_SCHEMA_DDL);
 
     // Ensure columns exist if tables were created previously
     try {
-      const debateTableInfo = await this.client.execute("PRAGMA table_info(debates)");
-      const hasMode = debateTableInfo.rows.some((col: any) => col.name === "mode");
-      if (!hasMode) {
-        await this.client.execute("ALTER TABLE debates ADD COLUMN mode TEXT");
-      }
-      const hasRunId = debateTableInfo.rows.some((col: any) => col.name === "run_id");
-      if (!hasRunId) {
-        await this.client.execute("ALTER TABLE debates ADD COLUMN run_id TEXT");
+      const debateTableCols = (await this.client.execute("PRAGMA table_info(debates)")).rows.map((col) => String(col.name));
+      for (const col of LEGACY_DEBATE_COLUMNS) {
+        if (!debateTableCols.includes(col.name)) await this.client.execute(col.sql);
       }
 
-      const tableInfo = await this.client.execute("PRAGMA table_info(verification_log)");
-      const hasSourceType = tableInfo.rows.some((col: any) => col.name === "source_type");
-      if (!hasSourceType) {
-        await this.client.execute("ALTER TABLE verification_log ADD COLUMN source_type TEXT NOT NULL DEFAULT 'production'");
+      const logTableCols = (await this.client.execute("PRAGMA table_info(verification_log)")).rows.map((col) => String(col.name));
+      for (const col of LEGACY_VERIFICATION_LOG_COLUMNS) {
+        if (!logTableCols.includes(col.name)) await this.client.execute(col.sql);
       }
-      const hasSurface = tableInfo.rows.some((col: any) => col.name === "surface");
-      if (!hasSurface) {
-        await this.client.execute("ALTER TABLE verification_log ADD COLUMN surface TEXT");
-      }
-      const hasVerificationLevel = tableInfo.rows.some((col: any) => col.name === "verification_level");
-      if (!hasVerificationLevel) {
-        await this.client.execute("ALTER TABLE verification_log ADD COLUMN verification_level TEXT");
-      }
-      const hasRunIdVerif = tableInfo.rows.some((col: any) => col.name === "run_id");
-      if (!hasRunIdVerif) {
-        await this.client.execute("ALTER TABLE verification_log ADD COLUMN run_id TEXT");
-      }
-      await this.client.execute("CREATE INDEX IF NOT EXISTS idx_verification_log_source ON verification_log(source_type)");
-      await this.client.execute("CREATE INDEX IF NOT EXISTS idx_verification_log_run ON verification_log(run_id)");
+      for (const idxSql of LEGACY_VERIFICATION_LOG_INDEXES) await this.client.execute(idxSql);
     } catch {
       // Column or index already exists
     }
 
-    const columns = await this.client.execute("PRAGMA table_info(facts)");
-    if (!columns.rows.some(c=>c.name==="provenance_json")) await this.client.execute("ALTER TABLE facts ADD COLUMN provenance_json TEXT");
-    const runs = await this.client.execute("PRAGMA table_info(investigation_runs)");
-    if (!runs.rows.some(c => c.name === "screening_json"))
-      await this.client.execute("ALTER TABLE investigation_runs ADD COLUMN screening_json TEXT");
+    for (const upgrade of ADDITIVE_COLUMN_UPGRADES) {
+      const cols = await this.client.execute(`PRAGMA table_info(${upgrade.table})`);
+      if (!cols.rows.some((c) => c.name === upgrade.name)) await this.client.execute(upgrade.sql);
+    }
     await this.client.batch([...quarantineStatements, ...migrations],"write");
   }
 
@@ -237,108 +158,45 @@ export class TursoAdapter implements InvestigationRepository {
       args: [ticker.toUpperCase()],
     });
     const row = res.rows[0];
-    if (!row) return null;
-    return {
-      ticker: String(row.ticker),
-      cik: String(row.cik),
-      displayName: String(row.display_name),
-      isLiveMode: Boolean(row.is_live_mode),
-      lastFetchedAt: row.last_fetched_at ? String(row.last_fetched_at) : null,
-      createdAt: String(row.created_at),
-      updatedAt: String(row.updated_at),
-    };
+    return row ? mapCompanyRow(row) : null;
   }
 
   async getFact(factId: string, runId?: string): Promise<Fact | null> {
-    let r: any;
-    if (runId) {
-      const res = await this.client.execute({
-        sql: "SELECT * FROM facts WHERE fact_id = ? AND run_id = ?",
-        args: [factId, runId],
-      });
-      r = res.rows[0];
-    } else {
-      const res = await this.client.execute({
-        sql: `
-          SELECT f.* FROM facts f
-          JOIN investigation_runs r ON f.run_id = r.run_id
-          WHERE f.fact_id = ? AND r.is_current = 1
-          LIMIT 1
-        `,
-        args: [factId],
-      });
-      r = res.rows[0];
-
-    }
-    if (!r) return null;
-
-    return FactSchema.parse({
-      factId: String(r.fact_id),
-      runId: String(r.run_id),
-      company: String(r.company_ticker),
-      metric: String(r.metric),
-      period: {
-        label: String(r.period_label),
-        endDate: r.period_end_date ? String(r.period_end_date) : undefined,
-        kind: String(r.period_kind) as any,
-      },
-      value: r.value !== null && r.value !== undefined ? Number(r.value) : null,
-      unit: r.unit ? String(r.unit) : null,
-      source: String(r.source),
-      sourceUrl: r.source_url ? String(r.source_url) : undefined,
-      type: r.type,
-      availability: r.availability,
-      statement: r.statement ? String(r.statement) : undefined,
-      lineItem: r.line_item ? String(r.line_item) : undefined,
-      accountingDefinition: r.accounting_def ? String(r.accounting_def) : undefined,
-      accessionNumber: r.accession_number ? String(r.accession_number) : undefined,
-      filingDate: r.filing_date ? String(r.filing_date) : undefined,
-      provenance: r.provenance_json ? JSON.parse(String(r.provenance_json)) : undefined,
-      sourcePage: r.source_page ? String(r.source_page) : undefined,
-      reportedValue: r.reported_value !== null && r.reported_value !== undefined ? Number(r.reported_value) : (r.value !== null && r.value !== undefined ? Number(r.value) : null),
-      normalizedValue: r.normalized_value !== null && r.normalized_value !== undefined ? Number(r.normalized_value) : (r.value !== null && r.value !== undefined ? Number(r.value) : null),
-    });
+    const res = runId
+      ? await this.client.execute({
+          sql: "SELECT * FROM facts WHERE fact_id = ? AND run_id = ?",
+          args: [factId, runId],
+        })
+      : await this.client.execute({
+          sql: `
+            SELECT f.* FROM facts f
+            JOIN investigation_runs r ON f.run_id = r.run_id
+            WHERE f.fact_id = ? AND r.is_current = 1
+            LIMIT 1
+          `,
+          args: [factId],
+        });
+    const r = res.rows[0];
+    return r ? mapFactRow(r) : null;
   }
 
   async getCalculation(calcId: string, runId?: string): Promise<Calculation | null> {
-    let r: any;
-    if (runId) {
-      const res = await this.client.execute({
-        sql: "SELECT * FROM calculations WHERE calc_id = ? AND run_id = ?",
-        args: [calcId, runId],
-      });
-      r = res.rows[0];
-    } else {
-      const res = await this.client.execute({
-        sql: `
-          SELECT c.* FROM calculations c
-          JOIN investigation_runs r ON c.run_id = r.run_id
-          WHERE c.calc_id = ? AND r.is_current = 1
-          LIMIT 1
-        `,
-        args: [calcId],
-      });
-      r = res.rows[0];
-
-    }
-    if (!r) return null;
-
-    return CalculationSchema.parse({
-      calcId: String(r.calc_id),
-      runId: String(r.run_id),
-      company: String(r.company_ticker),
-      metric: String(r.metric),
-      period: {
-        label: String(r.period_label),
-        endDate: r.period_end_date ? String(r.period_end_date) : undefined,
-        kind: String(r.period_kind) as any,
-      },
-      formula: String(r.formula),
-      inputFactIds: JSON.parse(String(r.input_fact_ids)),
-      value: r.value !== null && r.value !== undefined ? Number(r.value) : null,
-      unit: r.unit ? String(r.unit) : null,
-      type: r.type,
-    });
+    const res = runId
+      ? await this.client.execute({
+          sql: "SELECT * FROM calculations WHERE calc_id = ? AND run_id = ?",
+          args: [calcId, runId],
+        })
+      : await this.client.execute({
+          sql: `
+            SELECT c.* FROM calculations c
+            JOIN investigation_runs r ON c.run_id = r.run_id
+            WHERE c.calc_id = ? AND r.is_current = 1
+            LIMIT 1
+          `,
+          args: [calcId],
+        });
+    const r = res.rows[0];
+    return r ? mapCalculationRow(r) : null;
   }
 
   async logVerification(log: Omit<VerificationLog, "id" | "createdAt">): Promise<void> {
@@ -393,44 +251,9 @@ export class TursoAdapter implements InvestigationRepository {
   }
 
   async getVerificationLogs(ticker?: string, sourceType?: "production" | "adversarial", runId?: string): Promise<VerificationLog[]> {
-    let sql = "SELECT * FROM verification_log";
-    const conditions: string[] = ["NOT EXISTS (SELECT 1 FROM demo_verification_backup b WHERE b.verification_id=verification_log.verification_id AND b.run_id=verification_log.run_id AND b.company_ticker=verification_log.company_ticker)"];
-    const params: any[] = [];
-
-    if (ticker) {
-      conditions.push("company_ticker = ?");
-      params.push(ticker.toUpperCase());
-    }
-    if (sourceType) {
-      conditions.push("source_type = ?");
-      params.push(sourceType);
-    }
-    if (runId) {
-      conditions.push("run_id = ?");
-      params.push(runId);
-    }
-
-    if (conditions.length > 0) {
-      sql += ` WHERE ${conditions.join(" AND ")}`;
-    }
-    sql += " ORDER BY created_at DESC";
-
+    const { sql, params } = buildVerificationLogQuery(ticker, sourceType, runId);
     const res = await this.client.execute({ sql, args: params });
-    return res.rows.map((r: any) =>
-      VerificationLogSchema.parse({
-        id: String(r.verification_id),
-        companyTicker: String(r.company_ticker),
-        claimText: String(r.claim_text),
-        refId: r.ref_id ? String(r.ref_id) : null,
-        result: String(r.result),
-        detail: r.detail ? String(r.detail) : null,
-        sourceType: (r.source_type as "production" | "adversarial") || "production",
-        surface: r.surface ? String(r.surface) : null,
-        verificationLevel: r.verification_level ? String(r.verification_level) : null,
-        runId: r.run_id ? String(r.run_id) : null,
-        createdAt: String(r.created_at),
-      })
-    );
+    return res.rows.map(mapVerificationLogRow);
   }
 
   async isCacheStale(ticker: string, ttlDays: number): Promise<boolean> {
@@ -482,102 +305,28 @@ export class TursoAdapter implements InvestigationRepository {
       sql: "SELECT * FROM facts WHERE company_ticker = ? AND run_id = ?",
       args: [normalized, targetRunId],
     });
-    const facts: Fact[] = factRowsRes.rows.map((r: any) =>
-      FactSchema.parse({
-        factId: String(r.fact_id),
-        runId: String(r.run_id),
-        company: String(r.company_ticker),
-        metric: String(r.metric),
-        period: {
-          label: String(r.period_label),
-          endDate: r.period_end_date ? String(r.period_end_date) : undefined,
-          kind: String(r.period_kind) as any,
-        },
-        value: r.value !== null && r.value !== undefined ? Number(r.value) : null,
-        unit: r.unit ? String(r.unit) : null,
-        source: String(r.source),
-        sourceUrl: r.source_url ? String(r.source_url) : undefined,
-        type: r.type,
-        availability: r.availability,
-        statement: r.statement ? String(r.statement) : undefined,
-        lineItem: r.line_item ? String(r.line_item) : undefined,
-        accountingDefinition: r.accounting_def ? String(r.accounting_def) : undefined,
-        accessionNumber: r.accession_number ? String(r.accession_number) : undefined,
-        filingDate: r.filing_date ? String(r.filing_date) : undefined,
-        provenance: r.provenance_json ? JSON.parse(String(r.provenance_json)) : undefined,
-        sourcePage: r.source_page ? String(r.source_page) : undefined,
-        reportedValue: r.reported_value !== null && r.reported_value !== undefined ? Number(r.reported_value) : (r.value !== null && r.value !== undefined ? Number(r.value) : null),
-        normalizedValue: r.normalized_value !== null && r.normalized_value !== undefined ? Number(r.normalized_value) : (r.value !== null && r.value !== undefined ? Number(r.value) : null),
-      })
-    );
+    const facts: Fact[] = factRowsRes.rows.map(mapFactRow);
 
     // Load Calculations filtered by run_id
     const calcRowsRes = await this.client.execute({
       sql: "SELECT * FROM calculations WHERE company_ticker = ? AND run_id = ?",
       args: [normalized, targetRunId],
     });
-    const calculations: Calculation[] = calcRowsRes.rows.map((r: any) =>
-      CalculationSchema.parse({
-        calcId: String(r.calc_id),
-        runId: String(r.run_id),
-        company: String(r.company_ticker),
-        metric: String(r.metric),
-        period: {
-          label: String(r.period_label),
-          endDate: r.period_end_date ? String(r.period_end_date) : undefined,
-          kind: String(r.period_kind) as any,
-        },
-        formula: String(r.formula),
-        inputFactIds: JSON.parse(String(r.input_fact_ids)),
-        value: r.value !== null && r.value !== undefined ? Number(r.value) : null,
-        unit: r.unit ? String(r.unit) : null,
-        type: r.type,
-      })
-    );
+    const calculations: Calculation[] = calcRowsRes.rows.map(mapCalculationRow);
 
     // Load Claim Checks filtered by run_id
     const claimRowsRes = await this.client.execute({
       sql: "SELECT * FROM claim_checks WHERE company_ticker = ? AND run_id = ?",
       args: [normalized, targetRunId],
     });
-    const claimChecks: ClaimCheck[] = claimRowsRes.rows.map((r: any) =>
-      ClaimCheckSchema.parse({
-        claimId: String(r.claim_id),
-        runId: String(r.run_id),
-        company: String(r.company_ticker),
-        quote: String(r.quote),
-        source: String(r.source),
-        sourceUrl: r.source_url ? String(r.source_url) : undefined,
-        date: r.date ? String(r.date) : undefined,
-        topic: r.topic ? String(r.topic) : undefined,
-        guidanceVsActual: JSON.parse(String(r.guidance_vs_actual)),
-        assessment: r.assessment ? String(r.assessment) : "",
-        type: r.type,
-      })
-    );
+    const claimChecks: ClaimCheck[] = claimRowsRes.rows.map(mapClaimCheckRow);
 
     // Load Findings filtered by run_id
     const findingRowsRes = await this.client.execute({
       sql: "SELECT * FROM findings WHERE company_ticker = ? AND run_id = ?",
       args: [normalized, targetRunId],
     });
-    const findings: Finding[] = findingRowsRes.rows.map((r: any) =>
-      FindingSchema.parse({
-        findingId: String(r.finding_id),
-        runId: String(r.run_id),
-        company: String(r.company_ticker),
-        claim: String(r.claim),
-        evidence: JSON.parse(String(r.evidence)),
-        observationId: r.observation_id ? String(r.observation_id) : undefined,
-        calculationRefs: JSON.parse(String(r.calculation_refs)),
-        evidenceStrength: r.evidence_strength,
-        severity: r.severity,
-        status: r.status,
-        category: r.category,
-        contradictoryEvidence: r.contradictory_evidence ? String(r.contradictory_evidence) : undefined,
-        type: r.type,
-      })
-    );
+    const findings: Finding[] = findingRowsRes.rows.map(mapFindingRow);
 
     // Load Latest Debate for this run
     const debate = await this.getLatestDebate(normalized, targetRunId);
@@ -600,7 +349,7 @@ export class TursoAdapter implements InvestigationRepository {
   }
 
   async getLatestDebate(ticker: string, runId?: string): Promise<Debate | null> {
-    let row: any;
+    let row: Record<string, unknown> | undefined;
     if (runId) {
       const res = await this.client.execute({
         sql: "SELECT * FROM debates WHERE company_ticker = ? AND run_id = ? ORDER BY investigated_at DESC LIMIT 1",
@@ -616,15 +365,7 @@ export class TursoAdapter implements InvestigationRepository {
       row = res.rows[0];
     }
 
-    if (!row) return null;
-
-    return DebateSchema.parse({
-      bullCase: JSON.parse(String(row.bull_case)),
-      bearCase: JSON.parse(String(row.bear_case)),
-      judgeVerdict: JSON.parse(String(row.judge_verdict)),
-      mode: row.mode ? String(row.mode) : undefined,
-      runId: row.run_id ? String(row.run_id) : undefined,
-    });
+    return row ? mapDebateRow(row) : null;
   }
 
   async getDebateHistory(ticker: string): Promise<Debate[]> {
@@ -633,15 +374,7 @@ export class TursoAdapter implements InvestigationRepository {
       args: [ticker.toUpperCase()],
     });
 
-    return res.rows.map((row: any) =>
-      DebateSchema.parse({
-        bullCase: JSON.parse(String(row.bull_case)),
-        bearCase: JSON.parse(String(row.bear_case)),
-        judgeVerdict: JSON.parse(String(row.judge_verdict)),
-        mode: row.mode ? String(row.mode) : undefined,
-        runId: row.run_id ? String(row.run_id) : undefined,
-      })
-    );
+    return res.rows.map(mapDebateRow);
   }
 
   async getInvestigationRuns(ticker: string): Promise<InvestigationRun[]> {
@@ -650,16 +383,7 @@ export class TursoAdapter implements InvestigationRepository {
       args: [ticker.toUpperCase()],
     });
 
-    return res.rows.map((r: any) =>
-      InvestigationRunSchema.parse({
-        runId: String(r.run_id),
-        companyTicker: String(r.company_ticker),
-        runTimestamp: String(r.run_timestamp),
-        isLiveMode: Boolean(r.is_live_mode),
-        isCurrent: Boolean(r.is_current),
-        runType: String(r.run_type),
-      })
-    );
+    return res.rows.map(mapInvestigationRunRow);
   }
 
   async seedCuratedData(): Promise<void> {
@@ -668,6 +392,366 @@ export class TursoAdapter implements InvestigationRepository {
       if (await this.getCompany(ticker)) continue;
       await this.saveInvestigation(await runFullPipeline(ticker),{isSeed:true,runId:"filing-v4-"+ticker,expectedCurrent:null,publish:true});
     }
+  }
+
+  async readPublicDebateCache(cacheKey: string): Promise<string | null> {
+    const res = await this.client.execute({
+      sql: "SELECT response_json FROM ai_debate_cache WHERE cache_key = ?",
+      args: [cacheKey],
+    });
+    const val = res.rows[0]?.response_json;
+    return typeof val === "string" ? val : null;
+  }
+
+  async readLatestPublicDebateCacheForRun(company: string, runId: string): Promise<string | null> {
+    const res = await this.client.execute({
+      sql: "SELECT response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? ORDER BY updated_at DESC LIMIT 1",
+      args: [company.toUpperCase(), runId],
+    });
+    const val = res.rows[0]?.response_json;
+    return typeof val === "string" ? val : null;
+  }
+
+  async readRecentPublicDebateCacheEntriesForRun(
+    company: string,
+    runId: string,
+    limit = 10,
+  ): Promise<CachedDebateEntry[]> {
+    const safeLimit = Math.max(1, Math.min(25, Math.floor(limit)));
+    const res = await this.client.execute({
+      sql: "SELECT cache_key, fingerprint_json, response_json FROM ai_debate_cache WHERE company_ticker = ? AND run_id = ? ORDER BY updated_at DESC LIMIT ?",
+      args: [company.toUpperCase(), runId, safeLimit],
+    });
+    return res.rows
+      .filter(
+        (r) =>
+          typeof r.cache_key === "string" &&
+          typeof r.fingerprint_json === "string" &&
+          typeof r.response_json === "string",
+      )
+      .map((r) => ({
+        cacheKey: String(r.cache_key),
+        fingerprintJson: String(r.fingerprint_json),
+        responseJson: String(r.response_json),
+      }));
+  }
+
+  async getPublicAIState(cacheKey: string, nowMs = Date.now()): Promise<PublicAIStateSnapshot> {
+    const day = utcDayKey(nowMs);
+    const [cacheRes, leaseRes, dailyRes, activeRes] = await Promise.all([
+      this.client.execute({
+        sql: "SELECT cache_key, fingerprint_json, response_json FROM ai_debate_cache WHERE cache_key = ?",
+        args: [cacheKey],
+      }),
+      this.client.execute({ sql: "SELECT state, expires_at FROM ai_debate_leases WHERE cache_key = ?", args: [cacheKey] }),
+      this.client.execute({
+        sql: "SELECT COUNT(*) AS cnt FROM ai_budget_ledger WHERE scope_type = 'global_run' AND scope_key = 'public' AND window_day = ?",
+        args: [day],
+      }),
+      this.client.execute({
+        sql: "SELECT COUNT(*) AS cnt FROM ai_debate_leases WHERE state = 'running' AND expires_at > ?",
+        args: [nowMs],
+      }),
+    ]);
+    const cacheRow = cacheRes.rows[0];
+    const cachedVal = cacheRow?.response_json;
+    const leaseRow = leaseRes.rows[0];
+    return {
+      cachedResponseJson: typeof cachedVal === "string" ? cachedVal : null,
+      cachedFingerprintJson: typeof cacheRow?.fingerprint_json === "string" ? cacheRow.fingerprint_json : null,
+      cachedCacheKey: typeof cacheRow?.cache_key === "string" ? cacheRow.cache_key : null,
+      activeLeaseRetryAfterMs:
+        leaseRow && String(leaseRow.state) === "running" && Number(leaseRow.expires_at) > nowMs
+          ? Math.max(1_000, Number(leaseRow.expires_at) - nowMs)
+          : null,
+      globalDailyUsed: Number(dailyRes.rows[0]?.cnt ?? 0),
+      globalActiveLeases: Number(activeRes.rows[0]?.cnt ?? 0),
+    };
+  }
+
+  private async withWriteTx<T>(fn: (tx: Awaited<ReturnType<Client["transaction"]>>) => Promise<{ result: T; commit: boolean }>): Promise<T> {
+    const run = async (): Promise<T> => {
+      const maxAttempts = 12;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        let tx: Awaited<ReturnType<Client["transaction"]>> | undefined;
+        try {
+          tx = await this.client.transaction("write");
+          const { result, commit } = await fn(tx);
+          if (commit) await tx.commit();
+          else await tx.rollback();
+          return result;
+        } catch (error) {
+          if (tx) await tx.rollback().catch(() => {});
+          const msg = error instanceof Error ? error.message : String(error);
+          const code = (error as { code?: string })?.code ?? "";
+          const isBusy = code === "SQLITE_BUSY" || /database is locked|SQLITE_BUSY/i.test(msg);
+          if (!isBusy || attempt === maxAttempts - 1) throw error;
+          await new Promise((r) => setTimeout(r, 10 + Math.floor(Math.random() * 25) * (attempt + 1)));
+        } finally {
+          tx?.close();
+        }
+      }
+      throw new Error("Write transaction exhausted retries.");
+    };
+    return this.localLockKey ? withLocalFileLock(this.localLockKey, run) : run();
+  }
+
+  async acquirePublicDebateAdmission(req: AdmissionRequest): Promise<AdmissionResult> {
+    const day = utcDayKey(req.nowMs);
+    const minuteAgo = req.nowMs - 60_000;
+    return this.withWriteTx<AdmissionResult>(async (tx) => {
+      // 1. Concurrent cache hits never consume model quota.
+      const cachedRes = await tx.execute({
+        sql: "SELECT cache_key, fingerprint_json, response_json FROM ai_debate_cache WHERE cache_key = ?",
+        args: [req.cacheKey],
+      });
+      const cachedRow = cachedRes.rows[0];
+      const cachedJson = cachedRow?.response_json;
+      if (typeof cachedJson === "string") {
+        return {
+          commit: false,
+          result: {
+            kind: "cache_hit",
+            responseJson: cachedJson,
+            cacheKey: typeof cachedRow?.cache_key === "string" ? cachedRow.cache_key : req.cacheKey,
+            fingerprintJson: typeof cachedRow?.fingerprint_json === "string" ? cachedRow.fingerprint_json : "",
+          },
+        };
+      }
+
+      // 2. Active lease check (prevents duplicate dispatch across instances).
+      const leaseRes = await tx.execute({
+        sql: "SELECT generation, state, expires_at FROM ai_debate_leases WHERE cache_key = ?",
+        args: [req.cacheKey],
+      });
+      const lease = leaseRes.rows[0];
+      if (lease && String(lease.state) === "running" && Number(lease.expires_at) > req.nowMs) {
+        return { commit: false, result: { kind: "already_running", retryAfterMs: Math.max(1_000, Number(lease.expires_at) - req.nowMs) } };
+      }
+
+      // 3. Global concurrency cap across active unexpired leases.
+      const activeRes = await tx.execute({
+        sql: "SELECT COUNT(*) AS cnt FROM ai_debate_leases WHERE state = 'running' AND expires_at > ?",
+        args: [req.nowMs],
+      });
+      if (Number(activeRes.rows[0]?.cnt ?? 0) >= req.globalConcurrencyCap) {
+        return { commit: false, result: { kind: "busy", retryAfterMs: 5_000 } };
+      }
+
+      // 4. Non-bypassable global daily run cap (independent of client/IP).
+      const globalDailyRes = await tx.execute({
+        sql: "SELECT COUNT(*) AS cnt FROM ai_budget_ledger WHERE scope_type = 'global_run' AND scope_key = 'public' AND window_day = ?",
+        args: [day],
+      });
+      if (Number(globalDailyRes.rows[0]?.cnt ?? 0) >= req.globalDailyCap) {
+        return { commit: false, result: { kind: "daily_budget_exhausted", retryAfterMs: msUntilNextUtcDay(req.nowMs) } };
+      }
+
+      // 5. Optional best-effort per-client cap when a trustworthy identifier exists.
+      if (req.clientKey && req.clientDailyCap && req.clientDailyCap > 0) {
+        const clientRes = await tx.execute({
+          sql: "SELECT COUNT(*) AS cnt FROM ai_budget_ledger WHERE scope_type = 'client_run' AND scope_key = ? AND window_day = ?",
+          args: [req.clientKey, day],
+        });
+        if (Number(clientRes.rows[0]?.cnt ?? 0) >= req.clientDailyCap) {
+          return { commit: false, result: { kind: "client_budget_exhausted", retryAfterMs: msUntilNextUtcDay(req.nowMs) } };
+        }
+      }
+
+      // 6. Per-model daily & rolling-minute request/token caps (accounts for shared models across stages).
+      const pending = new Map<string, { reqs: number; tokens: number }>();
+      for (const stage of req.stages) {
+        const acc = pending.get(stage.modelKey) ?? { reqs: 0, tokens: 0 };
+        acc.reqs += 1;
+        acc.tokens += stage.estimatedTokens;
+        pending.set(stage.modelKey, acc);
+
+        const dayRes = await tx.execute({
+          sql: "SELECT COUNT(*) AS cnt, COALESCE(SUM(tokens), 0) AS tok FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND window_day = ?",
+          args: [stage.modelKey, day],
+        });
+        if (Number(dayRes.rows[0]?.cnt ?? 0) + acc.reqs > stage.dailyRequestCap) {
+          return {
+            commit: false,
+            result: {
+              kind: "model_budget_exhausted",
+              modelKey: stage.modelKey,
+              retryAfterMs: msUntilNextUtcDay(req.nowMs),
+            },
+          };
+        }
+        if (stage.dailyTokenCap !== null && Number(dayRes.rows[0]?.tok ?? 0) + acc.tokens > stage.dailyTokenCap) {
+          return {
+            commit: false,
+            result: {
+              kind: "model_budget_exhausted",
+              modelKey: stage.modelKey,
+              retryAfterMs: msUntilNextUtcDay(req.nowMs),
+            },
+          };
+        }
+
+        const minRes = await tx.execute({
+          sql: "SELECT COUNT(*) AS cnt, COALESCE(SUM(tokens), 0) AS tok FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND created_at > ?",
+          args: [stage.modelKey, minuteAgo],
+        });
+        if (
+          Number(minRes.rows[0]?.cnt ?? 0) + acc.reqs > stage.minuteRequestCap ||
+          Number(minRes.rows[0]?.tok ?? 0) + acc.tokens > stage.minuteTokenCap
+        ) {
+          const oldestRes = await tx.execute({
+            sql: "SELECT MIN(created_at) AS min_at FROM ai_budget_ledger WHERE scope_type = 'model_req' AND scope_key = ? AND created_at > ?",
+            args: [stage.modelKey, minuteAgo],
+          });
+          const minAt = oldestRes.rows[0]?.min_at;
+          const waitMs = minAt !== null && minAt !== undefined ? Math.max(1_000, Number(minAt) + 60_000 - req.nowMs) : 60_000;
+          return { commit: false, result: { kind: "model_budget_exhausted", modelKey: stage.modelKey, retryAfterMs: waitMs } };
+        }
+      }
+
+      // 7. All checks passed: acquire fenced lease and insert non-refundable ledger reservations atomically.
+      const generation = Number(lease?.generation ?? 0) + 1;
+      const leaseToken = randomUUID();
+      const expiresAt = req.nowMs + req.leaseMs;
+
+      await tx.execute({
+        sql: `INSERT INTO ai_debate_leases (cache_key, lease_token, generation, state, expires_at, started_at, updated_at, failure_code, retry_after_ms)
+              VALUES (?, ?, ?, 'running', ?, ?, ?, NULL, NULL)
+              ON CONFLICT(cache_key) DO UPDATE SET
+                lease_token = excluded.lease_token,
+                generation = excluded.generation,
+                state = 'running',
+                expires_at = excluded.expires_at,
+                started_at = excluded.started_at,
+                updated_at = excluded.updated_at,
+                failure_code = NULL,
+                retry_after_ms = NULL`,
+        args: [req.cacheKey, leaseToken, generation, expiresAt, req.nowMs, req.nowMs],
+      });
+
+      const insertSql = `INSERT INTO ai_budget_ledger (entry_id, scope_type, scope_key, window_day, created_at, tokens, cache_key, generation, state)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved')`;
+      await tx.execute({
+        sql: insertSql,
+        args: [randomUUID(), "global_run", "public", day, req.nowMs, 0, req.cacheKey, generation],
+      });
+      if (req.clientKey && req.clientDailyCap && req.clientDailyCap > 0) {
+        await tx.execute({
+          sql: insertSql,
+          args: [randomUUID(), "client_run", req.clientKey, day, req.nowMs, 0, req.cacheKey, generation],
+        });
+      }
+      for (const stage of req.stages) {
+        await tx.execute({
+          sql: insertSql,
+          args: [randomUUID(), "model_req", stage.modelKey, day, req.nowMs, stage.estimatedTokens, req.cacheKey, generation],
+        });
+      }
+
+      return { commit: true, result: { kind: "admitted", leaseToken, generation, expiresAt } };
+    });
+  }
+
+  async completePublicDebateLease(
+    req: LeaseCompletionRequest,
+  ): Promise<{ committed: boolean; reason?: "fenced" | "expired" }> {
+    return this.withWriteTx<{ committed: boolean; reason?: "fenced" | "expired" }>(async (tx) => {
+      const res = await tx.execute({
+        sql: "SELECT lease_token, generation, state, expires_at FROM ai_debate_leases WHERE cache_key = ?",
+        args: [req.cacheKey],
+      });
+      const lease = res.rows[0];
+      if (
+        !lease ||
+        String(lease.state) !== "running" ||
+        String(lease.lease_token) !== req.leaseToken ||
+        Number(lease.generation) !== req.generation
+      ) {
+        return { commit: false, result: { committed: false, reason: "fenced" as const } };
+      }
+      if (Number(lease.expires_at) <= req.nowMs) {
+        return { commit: false, result: { committed: false, reason: "expired" as const } };
+      }
+
+      await tx.execute({
+        sql: `INSERT INTO ai_debate_cache (cache_key, company_ticker, run_id, fingerprint_json, response_json, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(cache_key) DO UPDATE SET
+                response_json = excluded.response_json,
+                fingerprint_json = excluded.fingerprint_json,
+                updated_at = excluded.updated_at`,
+        args: [
+          req.cacheKey,
+          req.company.toUpperCase(),
+          req.runId,
+          req.fingerprintJson,
+          req.responseJson,
+          req.nowMs,
+          req.nowMs,
+        ],
+      });
+
+      await tx.execute({
+        sql: "UPDATE ai_debate_leases SET state = 'completed', updated_at = ?, failure_code = NULL, retry_after_ms = NULL WHERE cache_key = ? AND generation = ? AND lease_token = ?",
+        args: [req.nowMs, req.cacheKey, req.generation, req.leaseToken],
+      });
+
+      await tx.execute({
+        sql: "UPDATE ai_budget_ledger SET state = 'settled' WHERE cache_key = ? AND generation = ?",
+        args: [req.cacheKey, req.generation],
+      });
+
+      if (req.stageActualTokens?.length) {
+        const modelRowsRes = await tx.execute({
+          sql: "SELECT entry_id, scope_key, tokens FROM ai_budget_ledger WHERE cache_key = ? AND generation = ? AND scope_type = 'model_req' ORDER BY rowid ASC",
+          args: [req.cacheKey, req.generation],
+        });
+        const usedIds = new Set<string>();
+        for (const s of req.stageActualTokens) {
+          if (typeof s.actualTokens !== "number" || !Number.isSafeInteger(s.actualTokens) || s.actualTokens <= 0) continue;
+          const match = modelRowsRes.rows.find(
+            (r) => String(r.scope_key) === s.modelKey && !usedIds.has(String(r.entry_id)),
+          );
+          if (match) {
+            const id = String(match.entry_id);
+            usedIds.add(id);
+            if (s.actualTokens > Number(match.tokens)) {
+              await tx.execute({
+                sql: "UPDATE ai_budget_ledger SET tokens = ? WHERE entry_id = ?",
+                args: [s.actualTokens, id],
+              });
+            }
+          }
+        }
+      }
+
+      return { commit: true, result: { committed: true } };
+    });
+  }
+
+  async failPublicDebateLease(req: LeaseFailureRequest): Promise<{ updated: boolean }> {
+    return this.withWriteTx<{ updated: boolean }>(async (tx) => {
+      const res = await tx.execute({
+        sql: "UPDATE ai_debate_leases SET state = 'failed', updated_at = ?, failure_code = ?, retry_after_ms = ? WHERE cache_key = ? AND generation = ? AND lease_token = ? AND state = 'running'",
+        args: [
+          req.nowMs,
+          req.failureCode.slice(0, 64),
+          req.retryAfterMs ?? null,
+          req.cacheKey,
+          req.generation,
+          req.leaseToken,
+        ],
+      });
+      if (!res.rowsAffected) {
+        return { commit: false, result: { updated: false } };
+      }
+      // No refund after dispatch: ledger rows remain counted against daily/minute limits.
+      await tx.execute({
+        sql: "UPDATE ai_budget_ledger SET state = 'failed_consumed' WHERE cache_key = ? AND generation = ?",
+        args: [req.cacheKey, req.generation],
+      });
+      return { commit: true, result: { updated: true } };
+    });
   }
 
   async close(): Promise<void> {

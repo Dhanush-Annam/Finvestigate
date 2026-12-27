@@ -15,29 +15,27 @@ async function openRepository(): Promise<InvestigationRepository> {
     return repoInstance;
   }
 
-  const tursoUrl = process.env.VITEST ? undefined : process.env.TURSO_DATABASE_URL;
+  const tursoUrl = process.env.VITEST ? undefined : process.env.FINVESTIGATE_V2_TURSO_URL?.trim();
+  const token = process.env.FINVESTIGATE_V2_TURSO_TOKEN?.trim();
+  if (!process.env.VITEST && process.env.VERCEL && !tursoUrl)
+    throw Error("Configure a dedicated Finvestigate 2.0 database.");
+  if (tursoUrl && (!/^libsql:\/\/[^/\s]+\/?$/.test(tursoUrl) || !token))
+    throw Error("Configure the 2.0 libsql URL and database token together.");
   if (tursoUrl) {
+    const { TursoAdapter } = await import("./turso-adapter.js");
+    const tursoRepo = new TursoAdapter({url:tursoUrl,authToken:token});
     try {
-      const { TursoAdapter } = await import("./turso-adapter.js");
-      const tursoRepo = new TursoAdapter({
-        url: tursoUrl,
-        authToken: process.env.TURSO_AUTH_TOKEN,
-      });
-      await tursoRepo.init();
+      await tursoRepo.initDedicated();
       repoInstance = tursoRepo;
       return repoInstance;
-    } catch (err) {
-      if (process.env.TURSO_STRICT === "true" || process.env.NODE_ENV === "production" || process.env.VERCEL) {
-        throw err;
-      }
-      console.warn(
-        `[Repository Warning] Turso Cloud initialization failed (${err instanceof Error ? err.message : String(err)}). Falling back to local SQLite repository to preserve service availability.`
-      );
+    } catch (error) {
+      await tursoRepo.close();
+      throw error;
     }
   }
 
-  if (!process.env.VITEST && (process.env.VERCEL || (process.env.NODE_ENV === "production" && !process.env.SQLITE_PATH)))
-    throw Error("Configure TURSO_DATABASE_URL or a persistent SQLITE_PATH before deploying.");
+  if (!process.env.VITEST && process.env.NODE_ENV === "production" && !process.env.SQLITE_PATH)
+    throw Error("Configure a dedicated 2.0 database or persistent SQLITE_PATH.");
   const { SqliteAdapter } = await import("./sqlite-adapter.js");
   const sqliteRepo = new SqliteAdapter(process.env.VITEST ? ":memory:" : process.env.SQLITE_PATH);
   await sqliteRepo.init();
