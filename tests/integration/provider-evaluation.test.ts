@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { listenOnFetchSafeServer } from "../../scripts/safe-port.mjs";
 import { app } from "../../src/server/api/server.js";
 import { getRepository } from "../../src/server/infrastructure/db/repository.js";
 const localFetch = globalThis.fetch;
@@ -10,6 +11,8 @@ import { generateVerifiedBrief } from "../../src/server/infrastructure/llm/orche
 let cases: Fixture[];
 beforeAll(async () => { cases = await fixtures(); });
 beforeEach(() => {
+  // Non-free adapter contracts are exercised against a mocked transport only.
+  vi.stubEnv("LLM_FREE_ONLY","false");
   for (const p of providers) {
     vi.stubEnv(p.toUpperCase()+"_API_KEY","test-"+p);
     vi.stubEnv(p.toUpperCase()+"_MODEL","");
@@ -32,6 +35,7 @@ function reply(data:unknown) {
 }
 
 it.each([
+  ["openai","https://api.openai.com/v1"],
   ["gemini","https://generativelanguage.googleapis.com/v1beta/openai"],
   ["groq","https://api.groq.com/openai/v1"],
   ["openrouter","https://openrouter.ai/api/v1"],
@@ -97,12 +101,9 @@ it("never awards an abstention for a failed request and stops on quota",async ()
 it("requires opt-in and authentication, validates the provider and returns only checked statements",async () => {
   const db = await getRepository();
   await db.seedCuratedData();
-  const server = app.listen(0,"127.0.0.1");
+  const { server, port } = await listenOnFetchSafeServer(() => app.listen(0, "127.0.0.1"));
   try {
-    await once(server,"listening");
-    const address = server.address();
-    if (!address || typeof address === "string") throw Error("No local port");
-    const url = "http://127.0.0.1:"+address.port+"/api/investigations/NVDA/versions/filing-v4-NVDA/brief";
+    const url = "http://127.0.0.1:"+port+"/api/investigations/NVDA/versions/filing-v4-NVDA/brief";
     const post = (token:string,provider="groq") => localFetch(url,{
       method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
       body:JSON.stringify({provider}),
@@ -151,7 +152,7 @@ it("reproduces the live v2 dataset and checks each provider's saved question tot
   expect(saved.dataset).toEqual(cases.map(f => ({
     company:f.report.company, fingerprint:f.fingerprint, questions:f.expected.length,
   })));
-  expect(saved.results.map((r:{provider:string}) => r.provider)).toEqual(providers);
+  expect(saved.results.map((r:{provider:string}) => r.provider)).toEqual(["gemini","groq","openrouter"]);
   for (const result of saved.results) {
     expect(result.planned).toBe(cases.length);
     expect(result.rows.length).toBeGreaterThan(0);

@@ -10,6 +10,7 @@ const timeoutMs = 60000;
 const results = [];
 for (const provider of providers) {
   const result = original.results.find((r:{provider:string}) => r.provider === provider);
+  if(!result) continue;
   const failed = cases.filter(f => result.rows.some((row:{
     fingerprint:string; error?:string; stats:{status?:number};
   }) => row.fingerprint === f.fingerprint && (row.error === "timeout" ||

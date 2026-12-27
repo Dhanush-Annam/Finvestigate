@@ -1,0 +1,236 @@
+{
+  "company": "TCS",
+  "displayName": "Tata Consultancy Services",
+  "cik": "BSE-532540",
+  "facts": [
+    {
+      "company": "TCS",
+      "metric": "revenue",
+      "factId": "TCS-REVENUE-FY2025",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "value": 2553240000000,
+      "normalizedValue": 2553240000000,
+      "unit": "INR",
+      "source": "TCS FY2025 consolidated results · p. 12",
+      "sourceUrl": "https://www.tcs.com/content/dam/tcs/investor-relations/financial-statements/2024-25/q4/IND%20AS/Press%20Release%20-%20INR.pdf#page=12",
+      "statement": "Consolidated profit and loss",
+      "lineItem": "Revenue",
+      "sourcePage": "12",
+      "accountingDefinition": "Ind AS · Revenue",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Revenue",
+        "originalValue": 255324,
+        "scale": 10000000,
+        "asOf": "2025-04-10",
+        "startDate": "2024-04-01",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "TCS",
+      "metric": "revenue",
+      "factId": "TCS-REVENUE-FY2024",
+      "period": {
+        "label": "FY2024",
+        "endDate": "2024-03-31",
+        "kind": "annual"
+      },
+      "value": 2408930000000,
+      "normalizedValue": 2408930000000,
+      "unit": "INR",
+      "source": "TCS FY2025 consolidated results · p. 12",
+      "sourceUrl": "https://www.tcs.com/content/dam/tcs/investor-relations/financial-statements/2024-25/q4/IND%20AS/Press%20Release%20-%20INR.pdf#page=12",
+      "statement": "Consolidated profit and loss",
+      "lineItem": "Revenue",
+      "sourcePage": "12",
+      "accountingDefinition": "Ind AS · Revenue",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Revenue",
+        "originalValue": 240893,
+        "scale": 10000000,
+        "asOf": "2025-04-10",
+        "startDate": "2023-04-01",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "TCS",
+      "metric": "netIncome",
+      "factId": "TCS-NETINCOME-FY2025",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "value": 485530000000,
+      "normalizedValue": 485530000000,
+      "unit": "INR",
+      "source": "TCS FY2025 consolidated results · p. 12",
+      "sourceUrl": "https://www.tcs.com/content/dam/tcs/investor-relations/financial-statements/2024-25/q4/IND%20AS/Press%20Release%20-%20INR.pdf#page=12",
+      "statement": "Consolidated profit and loss",
+      "lineItem": "Net profit (reported)",
+      "sourcePage": "12",
+      "accountingDefinition": "Ind AS · Net profit (reported)",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Net profit (reported)",
+        "originalValue": 48553,
+        "scale": 10000000,
+        "asOf": "2025-04-10",
+        "startDate": "2024-04-01",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "TCS",
+      "metric": "netIncome",
+      "factId": "TCS-NETINCOME-FY2024",
+      "period": {
+        "label": "FY2024",
+        "endDate": "2024-03-31",
+        "kind": "annual"
+      },
+      "value": 459080000000,
+      "normalizedValue": 459080000000,
+      "unit": "INR",
+      "source": "TCS FY2025 consolidated results · p. 12",
+      "sourceUrl": "https://www.tcs.com/content/dam/tcs/investor-relations/financial-statements/2024-25/q4/IND%20AS/Press%20Release%20-%20INR.pdf#page=12",
+      "statement": "Consolidated profit and loss",
+      "lineItem": "Net profit (reported)",
+      "sourcePage": "12",
+      "accountingDefinition": "Ind AS · Net profit (reported)",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Net profit (reported)",
+        "originalValue": 45908,
+        "scale": 10000000,
+        "asOf": "2025-04-10",
+        "startDate": "2023-04-01",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    }
+  ],
+  "calculations": [
+    {
+      "calcId": "CALC-TCS-revenue-growth-FY2025",
+      "company": "TCS",
+      "metric": "revenue_growth_yoy",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "formula": "(current_value - prior_value) / prior_value",
+      "inputFactIds": [
+        "TCS-REVENUE-FY2025",
+        "TCS-REVENUE-FY2024"
+      ],
+      "value": 0.059906265437351856,
+      "unit": "PERCENT",
+      "type": "CALCULATION"
+    },
+    {
+      "calcId": "CALC-TCS-netIncome-growth-FY2025",
+      "company": "TCS",
+      "metric": "netIncome_growth_yoy",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "formula": "(current_value - prior_value) / prior_value",
+      "inputFactIds": [
+        "TCS-NETINCOME-FY2025",
+        "TCS-NETINCOME-FY2024"
+      ],
+      "value": 0.057615230460921846,
+      "unit": "PERCENT",
+      "type": "CALCULATION"
+    }
+  ],
+  "screening": [
+    {
+      "name": "Beneish M-score",
+      "status": "insufficient_data",
+      "reasons": [
+        "receivables (FY2025)",
+        "receivables (FY2024)",
+        "gross profit (FY2024)",
+        "gross profit (FY2025)",
+        "current assets (FY2025)",
+        "net PP&E (FY2025)",
+        "noncurrent securities (FY2025)",
+        "assets (FY2025)",
+        "current assets (FY2024)",
+        "net PP&E (FY2024)",
+        "noncurrent securities (FY2024)",
+        "assets (FY2024)",
+        "depreciation (FY2024)",
+        "depreciation (FY2025)",
+        "SG&A (FY2025)",
+        "SG&A (FY2024)",
+        "income from continuing operations (FY2025)",
+        "operating cash flow (FY2025)",
+        "current liabilities (FY2025)",
+        "noncurrent long-term debt (FY2025)",
+        "current liabilities (FY2024)",
+        "noncurrent long-term debt (FY2024)"
+      ]
+    },
+    {
+      "name": "Altman Z-score",
+      "status": "unsupported",
+      "reasons": [
+        "requires a listed manufacturer"
+      ]
+    },
+    {
+      "name": "Cash-flow accrual ratio",
+      "status": "insufficient_data",
+      "reasons": [
+        "operating cash flow (FY2025)",
+        "assets (FY2025)",
+        "assets (FY2024)"
+      ]
+    },
+    {
+      "name": "Piotroski F-score",
+      "status": "insufficient_data",
+      "reasons": [
+        "operating cash flow (FY2025)",
+        "assets (FY2024)",
+        "common shares issued (FY2025)",
+        "income before extraordinary items (FY2025)",
+        "income before extraordinary items (FY2024)",
+        "assets (missing year)",
+        "long-term debt including current maturities (FY2024)",
+        "long-term debt including current maturities (FY2025)",
+        "assets (FY2025)",
+        "current assets (FY2025)",
+        "current liabilities (FY2025)",
+        "current assets (FY2024)",
+        "current liabilities (FY2024)",
+        "gross profit (FY2025)",
+        "gross profit (FY2024)"
+      ]
+    }
+  ],
+  "findings": [],
+  "anomalies": [],
+  "claimChecks": [],
+  "isLiveMode": false
+}

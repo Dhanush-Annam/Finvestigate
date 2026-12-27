@@ -1,0 +1,503 @@
+{
+  "company": "INFY",
+  "displayName": "Infosys Limited",
+  "cik": "BSE-500209",
+  "facts": [
+    {
+      "company": "INFY",
+      "metric": "revenue",
+      "factId": "INFY-REVENUE-FY2025",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "value": 1629900000000,
+      "normalizedValue": 1629900000000,
+      "unit": "INR",
+      "source": "INFY FY2025 consolidated results · p. 3",
+      "sourceUrl": "https://www.infosys.com/investors/reports-filings/quarterly-results/2024-2025/q4/documents/consolidated/consol-fy25-annual-finstatement.pdf#page=3",
+      "statement": "Consolidated profit and loss",
+      "lineItem": "Revenue from operations",
+      "sourcePage": "3",
+      "accountingDefinition": "Ind AS · Revenue from operations",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Revenue from operations",
+        "originalValue": 162990,
+        "scale": 10000000,
+        "asOf": "2025-04-17",
+        "startDate": "2024-04-01",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "INFY",
+      "metric": "revenue",
+      "factId": "INFY-REVENUE-FY2024",
+      "period": {
+        "label": "FY2024",
+        "endDate": "2024-03-31",
+        "kind": "annual"
+      },
+      "value": 1536700000000,
+      "normalizedValue": 1536700000000,
+      "unit": "INR",
+      "source": "INFY FY2025 consolidated results · p. 3",
+      "sourceUrl": "https://www.infosys.com/investors/reports-filings/quarterly-results/2024-2025/q4/documents/consolidated/consol-fy25-annual-finstatement.pdf#page=3",
+      "statement": "Consolidated profit and loss",
+      "lineItem": "Revenue from operations",
+      "sourcePage": "3",
+      "accountingDefinition": "Ind AS · Revenue from operations",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Revenue from operations",
+        "originalValue": 153670,
+        "scale": 10000000,
+        "asOf": "2025-04-17",
+        "startDate": "2023-04-01",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "INFY",
+      "metric": "netIncome",
+      "factId": "INFY-NETINCOME-FY2025",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "value": 267500000000,
+      "normalizedValue": 267500000000,
+      "unit": "INR",
+      "source": "INFY FY2025 consolidated results · p. 3",
+      "sourceUrl": "https://www.infosys.com/investors/reports-filings/quarterly-results/2024-2025/q4/documents/consolidated/consol-fy25-annual-finstatement.pdf#page=3",
+      "statement": "Consolidated profit and loss",
+      "lineItem": "Profit for the year",
+      "sourcePage": "3",
+      "accountingDefinition": "Ind AS · Profit for the year",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Profit for the year",
+        "originalValue": 26750,
+        "scale": 10000000,
+        "asOf": "2025-04-17",
+        "startDate": "2024-04-01",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "INFY",
+      "metric": "netIncome",
+      "factId": "INFY-NETINCOME-FY2024",
+      "period": {
+        "label": "FY2024",
+        "endDate": "2024-03-31",
+        "kind": "annual"
+      },
+      "value": 262480000000,
+      "normalizedValue": 262480000000,
+      "unit": "INR",
+      "source": "INFY FY2025 consolidated results · p. 3",
+      "sourceUrl": "https://www.infosys.com/investors/reports-filings/quarterly-results/2024-2025/q4/documents/consolidated/consol-fy25-annual-finstatement.pdf#page=3",
+      "statement": "Consolidated profit and loss",
+      "lineItem": "Profit for the year",
+      "sourcePage": "3",
+      "accountingDefinition": "Ind AS · Profit for the year",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Profit for the year",
+        "originalValue": 26248,
+        "scale": 10000000,
+        "asOf": "2025-04-17",
+        "startDate": "2023-04-01",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "INFY",
+      "metric": "operatingCashFlow",
+      "factId": "INFY-OPERATINGCASHFLOW-FY2025",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "value": 356940000000,
+      "normalizedValue": 356940000000,
+      "unit": "INR",
+      "source": "INFY FY2025 consolidated results · p. 6",
+      "sourceUrl": "https://www.infosys.com/investors/reports-filings/quarterly-results/2024-2025/q4/documents/consolidated/consol-fy25-annual-finstatement.pdf#page=6",
+      "statement": "Consolidated cash flows",
+      "lineItem": "Net cash generated by operating activities",
+      "sourcePage": "6",
+      "accountingDefinition": "Ind AS · Net cash generated by operating activities",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Net cash generated by operating activities",
+        "originalValue": 35694,
+        "scale": 10000000,
+        "asOf": "2025-04-17",
+        "startDate": "2024-04-01",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "INFY",
+      "metric": "operatingCashFlow",
+      "factId": "INFY-OPERATINGCASHFLOW-FY2024",
+      "period": {
+        "label": "FY2024",
+        "endDate": "2024-03-31",
+        "kind": "annual"
+      },
+      "value": 252100000000,
+      "normalizedValue": 252100000000,
+      "unit": "INR",
+      "source": "INFY FY2025 consolidated results · p. 6",
+      "sourceUrl": "https://www.infosys.com/investors/reports-filings/quarterly-results/2024-2025/q4/documents/consolidated/consol-fy25-annual-finstatement.pdf#page=6",
+      "statement": "Consolidated cash flows",
+      "lineItem": "Net cash generated by operating activities",
+      "sourcePage": "6",
+      "accountingDefinition": "Ind AS · Net cash generated by operating activities",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Net cash generated by operating activities",
+        "originalValue": 25210,
+        "scale": 10000000,
+        "asOf": "2025-04-17",
+        "startDate": "2023-04-01",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "INFY",
+      "metric": "capex",
+      "factId": "INFY-CAPEX-FY2025",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "value": 22370000000,
+      "normalizedValue": 22370000000,
+      "unit": "INR",
+      "source": "INFY FY2025 consolidated results · p. 6",
+      "sourceUrl": "https://www.infosys.com/investors/reports-filings/quarterly-results/2024-2025/q4/documents/consolidated/consol-fy25-annual-finstatement.pdf#page=6",
+      "statement": "Consolidated cash flows",
+      "lineItem": "Expenditure on property, plant and equipment and intangibles",
+      "sourcePage": "6",
+      "accountingDefinition": "Ind AS · Expenditure on property, plant and equipment and intangibles",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Expenditure on property, plant and equipment and intangibles",
+        "originalValue": 2237,
+        "scale": 10000000,
+        "asOf": "2025-04-17",
+        "startDate": "2024-04-01",
+        "policy": "Cash outflow magnitude in INR crore. Includes intangibles."
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "INFY",
+      "metric": "capex",
+      "factId": "INFY-CAPEX-FY2024",
+      "period": {
+        "label": "FY2024",
+        "endDate": "2024-03-31",
+        "kind": "annual"
+      },
+      "value": 22010000000,
+      "normalizedValue": 22010000000,
+      "unit": "INR",
+      "source": "INFY FY2025 consolidated results · p. 6",
+      "sourceUrl": "https://www.infosys.com/investors/reports-filings/quarterly-results/2024-2025/q4/documents/consolidated/consol-fy25-annual-finstatement.pdf#page=6",
+      "statement": "Consolidated cash flows",
+      "lineItem": "Expenditure on property, plant and equipment and intangibles",
+      "sourcePage": "6",
+      "accountingDefinition": "Ind AS · Expenditure on property, plant and equipment and intangibles",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Expenditure on property, plant and equipment and intangibles",
+        "originalValue": 2201,
+        "scale": 10000000,
+        "asOf": "2025-04-17",
+        "startDate": "2023-04-01",
+        "policy": "Cash outflow magnitude in INR crore. Includes intangibles."
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "INFY",
+      "metric": "assets",
+      "factId": "INFY-ASSETS-FY2025",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "value": 1489030000000,
+      "normalizedValue": 1489030000000,
+      "unit": "INR",
+      "source": "INFY FY2025 consolidated results · p. 2",
+      "sourceUrl": "https://www.infosys.com/investors/reports-filings/quarterly-results/2024-2025/q4/documents/consolidated/consol-fy25-annual-finstatement.pdf#page=2",
+      "statement": "Consolidated balance sheet",
+      "lineItem": "Total assets",
+      "sourcePage": "2",
+      "accountingDefinition": "Ind AS · Total assets",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Total assets",
+        "originalValue": 148903,
+        "scale": 10000000,
+        "asOf": "2025-04-17",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    },
+    {
+      "company": "INFY",
+      "metric": "assets",
+      "factId": "INFY-ASSETS-FY2024",
+      "period": {
+        "label": "FY2024",
+        "endDate": "2024-03-31",
+        "kind": "annual"
+      },
+      "value": 1378140000000,
+      "normalizedValue": 1378140000000,
+      "unit": "INR",
+      "source": "INFY FY2025 consolidated results · p. 2",
+      "sourceUrl": "https://www.infosys.com/investors/reports-filings/quarterly-results/2024-2025/q4/documents/consolidated/consol-fy25-annual-finstatement.pdf#page=2",
+      "statement": "Consolidated balance sheet",
+      "lineItem": "Total assets",
+      "sourcePage": "2",
+      "accountingDefinition": "Ind AS · Total assets",
+      "provenance": {
+        "taxonomy": "Ind AS",
+        "tag": "Total assets",
+        "originalValue": 137814,
+        "scale": 10000000,
+        "asOf": "2025-04-17",
+        "policy": "FY2025 statement and reported comparative, INR crore"
+      },
+      "type": "FACT",
+      "availability": "reported"
+    }
+  ],
+  "calculations": [
+    {
+      "calcId": "CALC-INFY-revenue-growth-FY2025",
+      "company": "INFY",
+      "metric": "revenue_growth_yoy",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "formula": "(current_value - prior_value) / prior_value",
+      "inputFactIds": [
+        "INFY-REVENUE-FY2025",
+        "INFY-REVENUE-FY2024"
+      ],
+      "value": 0.06064944361293681,
+      "unit": "PERCENT",
+      "type": "CALCULATION"
+    },
+    {
+      "calcId": "CALC-INFY-netIncome-growth-FY2025",
+      "company": "INFY",
+      "metric": "netIncome_growth_yoy",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "formula": "(current_value - prior_value) / prior_value",
+      "inputFactIds": [
+        "INFY-NETINCOME-FY2025",
+        "INFY-NETINCOME-FY2024"
+      ],
+      "value": 0.019125266686985675,
+      "unit": "PERCENT",
+      "type": "CALCULATION"
+    },
+    {
+      "calcId": "CALC-INFY-operatingCashFlow-growth-FY2025",
+      "company": "INFY",
+      "metric": "operatingCashFlow_growth_yoy",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "formula": "(current_value - prior_value) / prior_value",
+      "inputFactIds": [
+        "INFY-OPERATINGCASHFLOW-FY2025",
+        "INFY-OPERATINGCASHFLOW-FY2024"
+      ],
+      "value": 0.41586671955573185,
+      "unit": "PERCENT",
+      "type": "CALCULATION"
+    },
+    {
+      "calcId": "CALC-INFY-free-cash-flow-FY2025",
+      "company": "INFY",
+      "metric": "free_cash_flow",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "formula": "operating_cash_flow - capex",
+      "inputFactIds": [
+        "INFY-OPERATINGCASHFLOW-FY2025",
+        "INFY-CAPEX-FY2025"
+      ],
+      "value": 334570000000,
+      "unit": "INR",
+      "type": "CALCULATION"
+    },
+    {
+      "calcId": "CALC-INFY-cash-conversion-FY2025",
+      "company": "INFY",
+      "metric": "cash_conversion_ratio",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "formula": "operating_cash_flow / net_income",
+      "inputFactIds": [
+        "INFY-OPERATINGCASHFLOW-FY2025",
+        "INFY-NETINCOME-FY2025"
+      ],
+      "value": 1.3343551401869158,
+      "unit": "RATIO",
+      "type": "CALCULATION"
+    },
+    {
+      "calcId": "CALC-INFY-capex-to-ocf-FY2025",
+      "company": "INFY",
+      "metric": "capex_to_ocf_ratio",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "formula": "capex / operating_cash_flow",
+      "inputFactIds": [
+        "INFY-CAPEX-FY2025",
+        "INFY-OPERATINGCASHFLOW-FY2025"
+      ],
+      "value": 0.06267159746736146,
+      "unit": "RATIO",
+      "type": "CALCULATION"
+    },
+    {
+      "type": "CALCULATION",
+      "company": "INFY",
+      "period": {
+        "label": "FY2025",
+        "endDate": "2025-03-31",
+        "kind": "annual"
+      },
+      "calcId": "CALC-INFY-sloan_accrual_ratio-FY2025",
+      "metric": "sloan_accrual_ratio",
+      "formula": "(Net income - operating cash flow) / average opening and closing assets",
+      "inputFactIds": [
+        "INFY-ASSETS-FY2024",
+        "INFY-ASSETS-FY2025",
+        "INFY-NETINCOME-FY2025",
+        "INFY-OPERATINGCASHFLOW-FY2025"
+      ],
+      "value": -0.06238904564431129,
+      "unit": "PERCENT"
+    }
+  ],
+  "screening": [
+    {
+      "name": "Beneish M-score",
+      "status": "insufficient_data",
+      "reasons": [
+        "receivables (FY2025)",
+        "receivables (FY2024)",
+        "gross profit (FY2024)",
+        "gross profit (FY2025)",
+        "current assets (FY2025)",
+        "net PP&E (FY2025)",
+        "noncurrent securities (FY2025)",
+        "current assets (FY2024)",
+        "net PP&E (FY2024)",
+        "noncurrent securities (FY2024)",
+        "depreciation (FY2024)",
+        "depreciation (FY2025)",
+        "SG&A (FY2025)",
+        "SG&A (FY2024)",
+        "income from continuing operations (FY2025)",
+        "current liabilities (FY2025)",
+        "noncurrent long-term debt (FY2025)",
+        "current liabilities (FY2024)",
+        "noncurrent long-term debt (FY2024)"
+      ]
+    },
+    {
+      "name": "Altman Z-score",
+      "status": "unsupported",
+      "reasons": [
+        "requires a listed manufacturer"
+      ]
+    },
+    {
+      "name": "Cash-flow accrual ratio",
+      "status": "available",
+      "reasons": [],
+      "calcId": "CALC-INFY-sloan_accrual_ratio-FY2025"
+    },
+    {
+      "name": "Piotroski F-score",
+      "status": "insufficient_data",
+      "reasons": [
+        "common shares issued (FY2025)",
+        "income before extraordinary items (FY2025)",
+        "income before extraordinary items (FY2024)",
+        "assets (missing year)",
+        "long-term debt including current maturities (FY2024)",
+        "long-term debt including current maturities (FY2025)",
+        "current assets (FY2025)",
+        "current liabilities (FY2025)",
+        "current assets (FY2024)",
+        "current liabilities (FY2024)",
+        "gross profit (FY2025)",
+        "gross profit (FY2024)"
+      ]
+    }
+  ],
+  "findings": [],
+  "anomalies": [],
+  "signalCoverage": {
+    "evaluated": 5,
+    "unavailable": [
+      "Receivables and revenue"
+    ]
+  },
+  "claimChecks": [],
+  "isLiveMode": false
+}

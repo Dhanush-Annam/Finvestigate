@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { comparisonExample } from "../src/server/infrastructure/llm/orchestrator.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -34,9 +35,18 @@ const issuers = [
 export async function fixtures(revision: "v1" | "v2" = "v2") {
   const instruction = revision === "v1" ? basePrompt : prompt;
   return Promise.all(issuers.map(async ([ticker,cik,displayName,year,revenue]) => {
-    const draft = await runFullPipeline(ticker,undefined,{ticker,cik,displayName});
+    // TCS originally used shareholder profit and lacked cash flow. Replay that
+    // historical input only here, never in the application or current reports.
+    const draft: Awaited<ReturnType<typeof runFullPipeline>> = ticker === "TCS" || ticker === "INFY" ?
+      JSON.parse(await readFile(new URL("../evaluation/provider-"+ticker.toLowerCase()+"-input.json",import.meta.url),"utf8")) :
+      await runFullPipeline(ticker,undefined,{ticker,cik,displayName});
     const {report} = preparePublication(draft,{runId:"evaluation-v1-"+ticker,publish:true});
+    // Keep the original questions and evidence identical across releases.
+    const original = ticker === "NVDA" ? ["revenue","netIncome","operatingCashFlow","capex","receivables","assets","liabilities"] :
+      ticker === "INFY" ? ["revenue","netIncome","operatingCashFlow"] : ["revenue","netIncome"];
+    const allowed = new Set(report.facts.filter(f=>original.includes(f.metric)).map(f=>f.factId));
     const points = [...report.facts,...report.calculations]
+      .filter(r => r.type === "FACT" ? allowed.has(r.factId) : r.inputFactIds.every(id=>allowed.has(id)))
       .filter(r => r.value !== null && ["FY"+year,"FY"+(year-1)].includes(r.period.label))
       .map(pointFor);
     const point = (metric:string,fy:number = year) => points.find(p => p.metric === metric && p.period.label === "FY"+fy);
