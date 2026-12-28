@@ -530,8 +530,8 @@ function SampleDossier({ open }: Select) {
       </div>
       <div className="dossier-finding">
         <p>
-          Every report compares annual statements, checks cash conversion against earnings, weighs
-          Bull vs. Bear arguments, and lets you verify any numeric claim against saved filing rows.
+          Compare annual statements, weigh the Bull and Bear cases, and check a numeric claim
+          against the figures in the saved report.
         </p>
       </div>
       <div className="dossier-foot">
@@ -650,8 +650,7 @@ export function Home({ open }: Select) {
             <summary>
               <span className="coverage-summary-title">Market coverage &amp; limitations</span>
               <span className="coverage-summary-meta">
-                10,314 searchable US listings · 7,334 searchable Indian exchange listings (not all
-                have complete annual reports)
+                US and Indian listings · Report availability depends on the filings
               </span>
             </summary>
             <div className="coverage-band">
@@ -659,21 +658,17 @@ export function Home({ open }: Select) {
                 <div className="coverage-card-head">
                   <h3>United States (SEC EDGAR)</h3>
                   <span className="source-badge" data-mode="live">
-                    10,314 searchable listings
+                    SEC directory
                   </span>
                 </div>
                 <p>
-                  Matches legal names, tickers, exchanges, and 10-digit SEC CIK numbers. Live 10-K
-                  and 20-F annual filings run through the same extended statement parser and saved
-                  version history as sample reports. Banks and insurers use sector-specific lines.
+                  Search by company name, ticker or SEC identifier (CIK). The directory changes
+                  over time. A report needs two comparable annual periods from 10-K or 20-F filings.
                 </p>
                 <p className="coverage-caveat">
-                  Limitations: Directory counts reflect searchable listings, not guaranteed complete
-                  reports. Diversified insurance conglomerates (e.g., Berkshire Hathaway), REITs,
-                  currency switches, or issuers missing two consecutive annual filings are declined
-                  explicitly. Non-financial screening uses conservative primary-SIC eligibility
-                  (never imputing missing lines; Altman Z-score stays restricted to reviewed
-                  manufacturers).
+                  Banks and insurers use separate measures. Some financial companies, including
+                  REITs and diversified insurers, fall outside the supported classifications.
+                  Missing inputs can limit individual checks.
                 </p>
               </article>
 
@@ -681,22 +676,17 @@ export function Home({ open }: Select) {
                 <div className="coverage-card-head">
                   <h3>India (NSE &amp; BSE directories)</h3>
                   <span className="source-badge" data-mode="live">
-                    Live NSE verified · March FY
+                    March year-end
                   </span>
                 </div>
                 <p>
-                  Search covers 2,459 NSE equity symbols and 4,875 BSE listings. Live NSE reports
-                  fetch audited March-year-end Ind AS, banking, and insurance annual filings in INR
-                  (verified end-to-end on unpinned issuers such as Reliance Industries, HCL
-                  Technologies, Sun Pharma, and L&amp;T). Infosys, TCS, and Wipro also include
-                  offline FY2026 sample snapshots.
+                  The bundled directories contain 2,459 NSE symbols and 4,875 BSE listings.
+                  Companies can appear on both exchanges. NSE comparisons use audited annual
+                  results in rupees. Infosys, TCS and Wipro have offline samples.
                 </p>
                 <p className="coverage-caveat">
-                  Limitations: Direct BSE API access may return HTTP 403 depending on host network
-                  rules, so BSE live ingestion is unverified from this host. Non-March fiscal
-                  years, missing cash-flow lines, and standalone-vs-consolidated mismatches are
-                  withheld rather than approximated. Screening scores stay disabled on unreviewed
-                  Ind AS filings.
+                  BSE filing access is experimental and can be blocked by the exchange.
+                  Inconsistent reporting scope or missing annual filings can prevent a comparison.
                 </p>
               </article>
             </div>
@@ -718,7 +708,7 @@ export function Home({ open }: Select) {
             <p className="coverage-note">
               {view === "India"
                 ? "Curated snapshots open immediately offline. Live NSE symbols fetch audited March-year-end filings in INR when reachable."
-                : "Live tickers fetch directly from SEC EDGAR with full extended XBRL coverage. Curated samples load offline for repeatable demonstrations."}
+                : "Live reports use SEC EDGAR filings when available. Curated samples also work offline."}
             </p>
           )}
           <div className="entry-list">
