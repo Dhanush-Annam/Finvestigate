@@ -564,4 +564,3 @@ describe("LLM Automated Citation Verification Gate", () => {
     expect(isVerificationPass(123 as any)).toBe(false);
   });
 });
-

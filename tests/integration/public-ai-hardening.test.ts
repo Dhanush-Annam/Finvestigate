@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -968,12 +968,26 @@ describe("Partial-AI quota UI, failureCode, and safe diagnostics regression test
     await db.seedCuratedData();
     setRepositoryForTest(db);
     const nvda = await loadInvestigation("NVDA");
+    // Exercise a second issuer against the same daily quota without live SEC access.
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (target: RequestInfo | URL) => {
+      switch (String(target)) {
+        case "https://data.sec.gov/submissions/CIK0000789019.json":
+          return Response.json({
+            cik: "0000789019", sic: "7372",
+            filings: { recent: { form: ["10-K", "10-K"], reportDate: ["2026-06-30", "2025-06-30"] } },
+          });
+        case "https://data.sec.gov/api/xbrl/companyfacts/CIK0000789019.json":
+          return new Response(readFileSync("tests/filings/MSFT.json", "utf8"));
+        default:
+          throw new Error("Unexpected filing request");
+      }
+    });
     const msft = await loadInvestigation("MSFT");
+    vi.unstubAllGlobals();
 
     const { server, port } = await listenOnFetchSafeServer(() => app.listen(0, "127.0.0.1"));
     const origin = `http://127.0.0.1:${port}`;
-    const originalFetch = globalThis.fetch;
-
     try {
       configurePublicFreeEnv();
       vi.stubEnv("ALLOWED_ORIGINS", origin);

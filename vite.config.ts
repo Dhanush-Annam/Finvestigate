@@ -14,6 +14,8 @@ async function mountApi(server: ViteDevServer | PreviewServer) {
 }
 
 export default defineConfig({
+  // Test configuration comes from fixtures, never local dotenv files.
+  ...(process.env.VITEST ? { envDir: false as const } : {}),
   plugins: [react(), {
     name: "finvestigate-api",
     configureServer: mountApi,

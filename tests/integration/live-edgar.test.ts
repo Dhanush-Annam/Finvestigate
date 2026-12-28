@@ -3,7 +3,7 @@ import { resolveCik } from "../../src/server/infrastructure/sources/live-cik.js"
 import { fetchLiveCompanyFacts } from "../../src/server/infrastructure/sources/live-edgar.js";
 
 describe("Live SEC EDGAR Ingestion Pipeline", () => {
-  it("resolves ticker symbol to CIK using SEC company_tickers.json", async () => {
+  it("resolves the bundled Microsoft ticker alias without a directory request", async () => {
     const result = await resolveCik("MSFT");
     expect(result).not.toBeNull();
     expect(result?.ticker).toBe("MSFT");

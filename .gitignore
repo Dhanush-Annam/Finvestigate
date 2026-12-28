@@ -18,6 +18,8 @@ out/
 coverage/
 .nyc_output/
 *.lcov
+playwright-report/
+test-results/
 
 # Environment variables & secrets
 
@@ -25,19 +27,21 @@ coverage/
 .env.local
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.vercel/
 
 # Local SQLite databases & runtime files
 
-data/finvestigate.db
-data/finvestigate.db-journal
-data/finvestigate.db-wal
-data/finvestigate.db-shm
-data/*.sqlite
-data/*.sqlite3
-
-# Test databases
-data/test_*.db
-data/test_*.db-*
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+storage/
 data/cache/
 
 # Backup, archive & submission files
@@ -78,6 +82,8 @@ temp/
 
 # AI / local tooling
 
+.codex/
+.agents/
 .gemini/
 .cursor/
 .claude/
@@ -88,4 +94,3 @@ temp/
 .DS_Store
 Thumbs.db
 Desktop.ini
-.vercel/

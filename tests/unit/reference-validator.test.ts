@@ -7,7 +7,7 @@ import { detectAnomalies } from "../../src/server/domain/findings.js";
 import type { Investigation } from "../../src/server/types/index.js";
 import type { Period } from "../../src/shared/types/index.js";
 
-describe("Phase 1 — Reference Integrity & Orphan Reference Detection", () => {
+describe("Reference Integrity & Orphan Reference Detection", () => {
   it("Validates that curated NVDA dataset has ZERO orphan references", async () => {
     const raw = await readFile(resolve(process.cwd(), "data", "curated", "nvda.json"), "utf8");
     const parsed = JSON.parse(raw);

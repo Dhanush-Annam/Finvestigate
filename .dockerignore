@@ -15,3 +15,11 @@ data/raw/*
 
 !public/
 !public/mark.svg
+
+# Exclude local overrides even inside a source directory.
+**/.env*
+**/*.db*
+**/*.sqlite*
+**/*.pem
+**/*.key
+**/*.log
