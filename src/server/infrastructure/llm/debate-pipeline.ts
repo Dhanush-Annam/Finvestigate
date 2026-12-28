@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { modelLimits } from "./free-quota.js";
 import type { Assertion } from "../../../shared/assertions.js";
 import { pointFor } from "../../../shared/point.js";
 import {
@@ -119,10 +120,16 @@ export interface DebateOptions {
 
 export function classifyTransientFallback(result: {
   error?: string;
-  stats: Pick<LLMCallStats, "status" | "causeCode"> & { latencyMs?: number };
+  stats: Omit<Partial<LLMCallStats>, "provider"> & { provider?: string };
   data?: unknown;
-}): DebateFallbackReason | null {
-  const { status, causeCode } = result.stats;
+}, primary?: { provider: string; model: string }): DebateFallbackReason | null {
+  const { status, causeCode, finishReason, provider, requestedModel, actualModel } = result.stats;
+  if (result.error === "truncated" || finishReason !== undefined) {
+    return result.error === "truncated" && result.data === null && status === 200 &&
+      causeCode === undefined && finishReason === "length" && primary &&
+      provider === primary.provider && requestedModel === primary.model && actualModel === primary.model &&
+      modelLimits(provider, requestedModel) ? "output_length" : null;
+  }
   if (causeCode && ["pre_dispatch_error", "redirect_blocked", "tls_error", "abort"].includes(causeCode)) return null;
   if (result.data != null) return null;
   if (causeCode === "rate_limited") return result.error === "quota" && status === undefined ? "rate_limited" : null;
@@ -169,6 +176,8 @@ type DebateCallStatsInternal = LLMCallStats & {
   fallbackReason?: DebateFallbackReason;
   primaryProvider?: string;
   primaryRequestedModel?: string;
+  primaryActualModel?: string;
+  primaryFinishReason?: LLMCallStats["finishReason"];
   primaryStatus?: number;
   primaryError?: string;
   primaryCauseCode?: LLMCallStats["causeCode"];
@@ -193,6 +202,8 @@ function safeStats(stats?: DebateCallStatsInternal): DebateCallStats | undefined
     ...(stats.fallbackReason ? { fallbackReason: stats.fallbackReason } : {}),
     ...(stats.primaryProvider ? { primaryProvider: stats.primaryProvider } : {}),
     ...(stats.primaryRequestedModel ? { primaryRequestedModel: stats.primaryRequestedModel } : {}),
+    ...(stats.primaryActualModel ? { primaryActualModel: stats.primaryActualModel } : {}),
+    ...(stats.primaryFinishReason ? { primaryFinishReason: stats.primaryFinishReason } : {}),
     ...(stats.primaryStatus !== undefined ? { primaryStatus: stats.primaryStatus } : {}),
     ...(stats.primaryError ? { primaryError: stats.primaryError } : {}),
     ...(stats.primaryCauseCode ? { primaryCauseCode: stats.primaryCauseCode } : {}),
@@ -215,6 +226,8 @@ function safeProviderReason(code?: string): string {
       return "The model did not return valid structured JSON.";
     case "truncated":
       return "The model response was truncated before completion.";
+    case "refused":
+      return "The provider declined to complete this stage.";
     case "internal":
       return "An internal pre-dispatch error prevented calling the model provider.";
     case "http":
@@ -2455,7 +2468,11 @@ export async function generateStructuredAIDebate(
     }
 
     const first = await attempt();
-    const reason = classifyTransientFallback(first);
+    // Only the guarded provider adapter can attest to a length stop. An
+    // injected caller cannot opt itself into recovery by copying the fields.
+    const trustedPrimary = !options.caller && options.dispatchGuard && options.stageBudgets?.[backupSlot(stage)]
+      ? primary : undefined;
+    const reason = classifyTransientFallback(first, trustedPrimary);
     const stats = first.stats;
     if (!backup || !primary || !reason || options.privateGrant ||
         stats.provider !== primary.provider || stats.requestedModel !== primary.model ||
@@ -2464,6 +2481,11 @@ export async function generateStructuredAIDebate(
 
     options.onStageChange?.(stage, "Trying the backup model for this stage.");
     const second = await attempt(backup);
+    if (reason === "output_length" && !second.error &&
+        (second.stats.actualModel !== backup.model || second.stats.status !== 200)) {
+      second.data = null;
+      second.error = "disabled";
+    }
     return {
       ...second,
       stats: {
@@ -2474,6 +2496,8 @@ export async function generateStructuredAIDebate(
         fallbackReason: reason,
         primaryProvider: stats.provider,
         primaryRequestedModel: stats.requestedModel,
+        primaryActualModel: stats.actualModel,
+        primaryFinishReason: stats.finishReason,
         primaryStatus: stats.status,
         primaryError: first.error,
         primaryCauseCode: stats.causeCode,

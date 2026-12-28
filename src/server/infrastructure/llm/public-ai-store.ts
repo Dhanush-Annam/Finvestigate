@@ -9,7 +9,7 @@ import { backupSlot, debateStages, validPublicPins, type DebateSlots, matchesRep
 const PRIVATE_POLICY_VERSION = "private-paid-pinned-v1";
 export const PUBLIC_CACHE_SCHEMA_VERSION = "public-debate-cache-v2";
 export const PUBLIC_DEBATE_PROMPT_VERSION = "opaque-id-3stage-v3";
-export const PUBLIC_DEBATE_POLICY_VERSION = "public-free-strict-v3";
+export const PUBLIC_DEBATE_POLICY_VERSION = "public-free-strict-v4";
 export const MIN_CLIENT_SALT_LENGTH = 16;
 
 export interface StageBudget extends DebateStageBudget {
@@ -489,6 +489,11 @@ export function verifyCachedDebate(
 
   for (const stage of ["bull", "bear", "judge"] as const) {
     const stats = canonical.stages[stage].stats;
+    if (stats && !stats.fallbackUsed && (stats.fallbackReason !== undefined || stats.primaryProvider !== undefined ||
+        stats.primaryRequestedModel !== undefined || stats.primaryActualModel !== undefined ||
+        stats.primaryFinishReason !== undefined || stats.primaryStatus !== undefined ||
+        stats.primaryError !== undefined || stats.primaryCauseCode !== undefined ||
+        (stats.attempts !== undefined && stats.attempts !== 1))) return null;
     if (!verifiedFp) {
       if (stats?.fallbackUsed) return null;
       continue;
@@ -500,18 +505,22 @@ export function verifyCachedDebate(
     let expected = verifiedFp[`${stage}Route`];
     if (stats.fallbackUsed) {
       const backup = verifiedFp[`${stage}FallbackRoute`];
-      if (!backup || stats.attempts !== 2 ||
-          !stats.fallbackReason || !stats.primaryProvider || !stats.primaryRequestedModel ||
-          `${stats.primaryProvider}/${stats.primaryRequestedModel}` !== expected ||
+      const primary = splitRouteId(expected);
+      if (!backup || !primary || stats.attempts !== 2 || !stats.fallbackReason ||
+          stats.primaryProvider !== primary.provider || stats.primaryRequestedModel !== primary.model ||
+          (stats.primaryActualModel !== undefined && !matchesReportedModel(primary.provider, primary.model, stats.primaryActualModel)) ||
+          (stats.fallbackReason === "output_length" && (stats.role !== stage || stats.status !== 200 ||
+            stats.actualModel !== stats.requestedModel || stats.totalLatencyMs === undefined)) ||
           classifyTransientFallback({
+            data: null,
             error: stats.primaryError,
-            stats: { status: stats.primaryStatus, causeCode: stats.primaryCauseCode },
-          }) !== stats.fallbackReason) return null;
+            stats: {
+              status: stats.primaryStatus, causeCode: stats.primaryCauseCode, finishReason: stats.primaryFinishReason,
+              provider: stats.primaryProvider, requestedModel: stats.primaryRequestedModel, actualModel: stats.primaryActualModel,
+            },
+          }, primary) !== stats.fallbackReason) return null;
       expected = backup;
-    } else if (stats.fallbackReason !== undefined || stats.primaryProvider !== undefined ||
-               stats.primaryRequestedModel !== undefined || stats.primaryStatus !== undefined ||
-               stats.primaryError !== undefined || stats.primaryCauseCode !== undefined ||
-               (stats.attempts !== undefined && stats.attempts !== 1)) return null;
+    }
     if (`${stats.provider}/${stats.requestedModel}` !== expected) return null;
   }
 

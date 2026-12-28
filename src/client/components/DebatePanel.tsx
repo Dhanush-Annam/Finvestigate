@@ -68,6 +68,7 @@ function modelLabel(stage: DebateStageStatus): string | null {
 }
 
 const FALLBACK_REASON_LABEL: Record<string, string> = {
+  output_length: "reached its output limit",
   quota_429: "reached its request limit",
   rate_limited: "reached its usage limit",
   upstream_5xx: "was temporarily unavailable",

@@ -266,7 +266,7 @@ describe("All-stage free fallback configuration, limits, and Judge independence"
     expect(validPublicPins(RECOMMENDED_ROUTES)).toBe(true);
   });
 
-  it("classifies rate_limited, 429, 5xx, network, and timeout only", () => {
+  it("keeps transient errors distinct from validation and policy failures", () => {
     expect(classifyTransientFallback({ data: null, error: "quota", stats: { status: undefined, causeCode: "rate_limited" } })).toBe("rate_limited");
     expect(classifyTransientFallback({ data: null, error: "quota", stats: { status: 429 } })).toBe("quota_429");
     expect(classifyTransientFallback({ data: null, error: "http", stats: { status: 502 } })).toBe("upstream_5xx");
@@ -626,8 +626,82 @@ describe("All-stage pipeline failover, deadlines, non-retryables, and safe exhau
     }
   });
 
-  it("handles 6-pin HTTP failover (Bull timeout/503, Bear 429, Judge rate_limited/429) and rejects tampered cache entries", async () => {
+  it("requires an allowlisted exact pin, null data and unambiguous provider length metadata", () => {
+    const pin = RECOMMENDED_ROUTES.bear;
+    const stats = { provider: pin.provider, requestedModel: pin.model, actualModel: pin.model, status: 200, finishReason: "length" as const };
+    const stopped = { error: "truncated", stats, data: null };
+    expect(classifyTransientFallback(stopped, pin)).toBe("output_length");
+    expect(classifyTransientFallback(stopped)).toBeNull();
+    for (const data of [undefined, {}, false, "", { selectedIds: [] }]) {
+      expect(classifyTransientFallback({ ...stopped, data }, pin)).toBeNull();
+    }
+    for (const patch of [
+      { status: 201 }, { status: undefined }, { status: 503 }, { causeCode: "timeout" as const },
+      { provider: "groq" }, { requestedModel: "other" }, { actualModel: undefined },
+      { actualModel: pin.model.slice(0, -5) }, { finishReason: undefined },
+    ]) expect(classifyTransientFallback({ ...stopped, stats: { ...stats, ...patch } }, pin)).toBeNull();
+    for (const error of ["refused", "invalid_json", "timeout", "network", "auth", "disabled"]) {
+      expect(classifyTransientFallback({ ...stopped, error }, pin)).toBeNull();
+    }
+    const unknown = "unknown:free";
+    expect(classifyTransientFallback({ ...stopped, stats: { ...stats, actualModel: unknown, requestedModel: unknown } },
+      { ...pin, model: unknown })).toBeNull();
+  });
+
+  it("stops on forged markers, identity mismatches, refusals, double truncation or expired time", async () => {
     configureAllStageEnv();
+    const db = new SqliteAdapter(join(makeTempDir("all-length-"), "app.db"));
+    try {
+      const { nvda } = await createSeededReport(db);
+      const cfg = parsePublicAIConfig();
+      if (!cfg.ok) throw new Error(cfg.reason);
+      const options = { pinnedRoutes: cfg.config.routes, stageBudgets: cfg.config.stageBudgets,
+        totalTimeoutMs: 90_000, dispatchGuard: () => true };
+      const pin = RECOMMENDED_ROUTES.bull;
+      const forged: DebateModelCaller = vi.fn(async () => ({
+        data: null, error: "truncated" as const, stats: { latencyMs: 1, status: 200, provider: pin.provider,
+          requestedModel: pin.model, actualModel: pin.model, finishReason: "length" as const },
+      }));
+      const rejected = await generateStructuredAIDebate(nvda, { ...options, caller: forged });
+      expect(forged).toHaveBeenCalledTimes(1);
+      expect(rejected.mode).toBe("deterministic_fallback");
+
+      vi.useFakeTimers({ toFake: ["Date", "performance"] });
+      vi.setSystemTime(Date.now() - 2 * 86400000);
+      for (const scenario of ["missing", "alias", "wrong", "201", "filter", "refusal", "invalid", "forged", "both", "expired"]) {
+        const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+          const req = JSON.parse(String(init.body));
+          const model = scenario === "missing" ? undefined : scenario === "wrong" ? "other"
+            : scenario === "alias" ? "models/" + req.model : req.model;
+          if (scenario === "expired") vi.advanceTimersByTime(90_001);
+          const content = scenario === "forged" ? '{"finish_reason":"length"}' : "partial-do-not-display";
+          const finish_reason = scenario === "filter" ? "content_filter" :
+            ["invalid", "forged"].includes(scenario) ? "stop" : "length";
+          const message = { content, refusal: scenario === "refusal" ? "denied" : null };
+          return Response.json({ model, choices: [{ finish_reason, message }] }, { status: scenario === "201" ? 201 : 200 });
+        });
+        vi.stubGlobal("fetch", fetchMock);
+        const result = await generateStructuredAIDebate(nvda, options);
+        expect(fetchMock, scenario).toHaveBeenCalledTimes(scenario === "both" ? 2 : 1);
+        expect(result.mode).toBe("deterministic_fallback");
+        expect(result.stages.bull.claimCount).toBe(0);
+        expect(result.stages.bear.state).toBe("skipped");
+        expect(JSON.stringify(result)).not.toContain("partial-do-not-display");
+        if (scenario === "both") expect(result.stages.bull).toMatchObject({
+          code: "truncated", stats: { attempts: 2, fallbackUsed: true, fallbackReason: "output_length" },
+        });
+      }
+    } finally {
+      await db.close();
+    }
+  });
+
+  it.each(["length", "transient"])("handles 6-pin HTTP %s failover with canonical cache verification", async (scenario) => {
+    configureAllStageEnv();
+    if (scenario === "length") {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() - 86400000);
+    }
     const db = new SqliteAdapter(join(makeTempDir("all-http-"), "app.db"));
     const { nvda } = await createSeededReport(db);
     const originalFetch = globalThis.fetch;
@@ -653,6 +727,11 @@ describe("All-stage pipeline failover, deadlines, non-retryables, and safe exhau
         });
       }
 
+      if (scenario === "length" && dispatched.length % 2 === 1) {
+        // Empty, malformed and parseable partial output must all be discarded.
+        const content = dispatched.length === 1 ? "" : dispatched.length === 3 ? '{"partial-secret":' : '{"balance":"invalid"}';
+        return Response.json({ model: reqBody.model, choices: [{ finish_reason: "length", message: { content } }] });
+      }
       // Trigger backup on all 3 primary calls:
       // Call 1: Gemini Bull -> 503
       // Call 2: OpenRouter Bull backup -> 200
@@ -690,9 +769,19 @@ describe("All-stage pipeline failover, deadlines, non-retryables, and safe exhau
         "gemini-3.5-flash-lite",
       ]);
 
-      expect(body.stages.bull.stats).toMatchObject({ provider: "openrouter", fallbackUsed: true, fallbackReason: "upstream_5xx", attempts: 2 });
-      expect(body.stages.bear.stats).toMatchObject({ provider: "gemini", fallbackUsed: true, fallbackReason: "quota_429", attempts: 2 });
-      expect(body.stages.judge.stats).toMatchObject({ provider: "gemini", actualModel: "gemini-3.5-flash-lite", fallbackUsed: true, fallbackReason: "quota_429", attempts: 2 });
+      for (const stage of ["bull", "bear", "judge"] as const) {
+        const primary = RECOMMENDED_ROUTES[stage], backup = RECOMMENDED_ROUTES[`${stage}Fallback`];
+        expect(body.stages[stage].state).toBe("verified");
+        expect(body.stages[stage].stats).toMatchObject({
+          provider: backup.provider, actualModel: backup.model, fallbackUsed: true, attempts: 2,
+          ...(scenario === "length" ? { fallbackReason: "output_length", primaryFinishReason: "length",
+            primaryStatus: 200, primaryActualModel: primary.model, primaryError: "truncated" }
+            : { fallbackReason: stage === "bull" ? "upstream_5xx" : "quota_429" }),
+        });
+      }
+      expect(body.bullCase.arguments).toHaveLength(2);
+      expect(body.bearCase.arguments).toHaveLength(1);
+      expect(body.judgeVerdict.unresolvedQuestionEvidenceRefs.length).toBeGreaterThan(0);
 
       // Cache hit on GET uses 0 extra calls
       const cached = await (await originalFetch(endpoint)).json();
@@ -701,6 +790,7 @@ describe("All-stage pipeline failover, deadlines, non-retryables, and safe exhau
 
       // Zero secrets leaked in logs or response
       const serialized = JSON.stringify(logged) + JSON.stringify(body);
+      expect(serialized).not.toContain("partial-secret");
       expect(serialized).not.toContain(GEMINI_KEY);
       expect(serialized).not.toContain(OPENROUTER_KEY);
       expect(serialized).not.toContain(GROQ_KEY);
@@ -728,6 +818,14 @@ describe("All-stage pipeline failover, deadlines, non-retryables, and safe exhau
         { status: 500 },
         { primaryStatus: 401 },
         { fallbackReason: "network" },
+        { primaryActualModel: "unknown" }, { primaryFinishReason: "content_filter" },
+        { primaryError: "refused" }, { primaryData: {} }, { actualModel: undefined },
+        ...(scenario === "length" ? [
+          { primaryFinishReason: undefined }, { primaryActualModel: undefined },
+          { primaryActualModel: "models/gemini-3.1-flash-lite" }, { primaryStatus: 201 },
+          { primaryCauseCode: "timeout" }, { attempts: 3 }, { role: undefined },
+          { actualModel: "prime-intellect/intellect-4" }, { status: undefined },
+        ] : [{ primaryFinishReason: "length" }]),
       ]) {
         const tampered = JSON.parse(raw);
         Object.assign(tampered.stages.bull.stats, patch);

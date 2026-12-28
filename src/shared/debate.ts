@@ -110,6 +110,7 @@ export const DebateNetworkCauseSchema = z.enum([
 export type DebateNetworkCause = z.infer<typeof DebateNetworkCauseSchema>;
 
 export const DebateFallbackReasonSchema = z.enum([
+  "output_length",
   "rate_limited",
   "quota_429",
   "upstream_5xx",
@@ -135,10 +136,12 @@ export const DebateCallStatsSchema = z.object({
   fallbackReason: DebateFallbackReasonSchema.optional(),
   primaryProvider: z.string().optional(),
   primaryRequestedModel: z.string().optional(),
+  primaryActualModel: z.string().optional(),
+  primaryFinishReason: z.literal("length").optional(),
   primaryStatus: z.number().optional(),
   primaryError: z.string().optional(),
   primaryCauseCode: DebateNetworkCauseSchema.optional(),
-});
+}).strict();
 export type DebateCallStats = z.infer<typeof DebateCallStatsSchema>;
 
 export const DebateRejectionItemSchema = z.object({
@@ -153,7 +156,7 @@ export const DebateStageStatusSchema = z.object({
   claimCount: z.number().int().min(0).default(0),
   rejectedChecks: z.array(DebateRejectionItemSchema).optional(),
   stats: DebateCallStatsSchema.optional(),
-});
+}).strict();
 export type DebateStageStatus = z.infer<typeof DebateStageStatusSchema>;
 
 export const VerifiedEvidenceChipSchema = z.object({

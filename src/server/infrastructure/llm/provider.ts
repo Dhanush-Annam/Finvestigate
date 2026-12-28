@@ -412,6 +412,8 @@ export interface LLMCallStats {
   provider?: Provider;
   requestedModel?: string;
   actualModel?: string;
+  /** Set only from the provider envelope, never from generated content. */
+  finishReason?: "length";
   status?: number;
   causeCode?: NetworkCause;
 }
@@ -419,7 +421,7 @@ export interface LLMCallStats {
 export interface LLMCallResult<T> {
   data: T | null;
   stats: LLMCallStats;
-  error?: "disabled" | "timeout" | "auth" | "quota" | "http" | "network" | "invalid_json" | "truncated" | "internal";
+  error?: "disabled" | "timeout" | "auth" | "quota" | "http" | "network" | "invalid_json" | "truncated" | "refused" | "internal";
 }
 
 const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
@@ -573,7 +575,24 @@ async function attempt<T>(
     stats.candidatesTokens = count(body?.usage?.completion_tokens);
     stats.totalTokens = count(body?.usage?.total_tokens);
     reservation?.settle(stats.totalTokens);
-    if (choice?.finish_reason === "length") return {data:null,stats,error:"truncated"};
+    // Refusals and ambiguous envelopes take precedence even over a length stop.
+    // Never parse or retain the message text of an incomplete choice.
+    if (dispatchOptions?.pinnedRoute) {
+      if (body?.error != null || choice?.error != null || choice?.message?.refusal != null ||
+          choice?.native_finish_reason === "content_filter" ||
+          (choice?.finish_reason !== undefined && !["stop", "length"].includes(choice.finish_reason))) {
+        return {data:null,stats,error:"refused"};
+      }
+      if (!Array.isArray(body?.choices) || body.choices.length !== 1) return {data:null,stats,error:"invalid_json"};
+    }
+    if (choice?.finish_reason === "length") {
+      if (response.status === 200 && body.model === model && dispatchOptions?.pinnedRoute &&
+          env("PUBLIC_FREE_AI_DEBATE") === "true" && freeOnly() &&
+          !dispatchOptions.backup && !dispatchOptions.privateGrant && confirmedFreeModel(provider, model)) {
+        stats.finishReason = "length";
+      }
+      return {data:null,stats,error:"truncated"};
+    }
     if (typeof choice?.message?.content !== "string") return {data:null,stats,error:"invalid_json"};
     const data = JSON.parse(choice.message.content);
     if (!data || typeof data !== "object" || Array.isArray(data)) return {data:null,stats,error:"invalid_json"};
