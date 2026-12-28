@@ -2,9 +2,18 @@
 
 node_modules/
 
-# Documentation & reports
+# Publish only the maintained guides. Keep local review materials private.
 
-docs/
+docs/*
+!/docs/ACCOUNTING.md
+!/docs/ARCHITECTURE.md
+!/docs/DEPLOYMENT.md
+/private/
+/review/
+/reports/
+/*_AUDIT*.md
+/*_REPORT.md
+/*_PROGRESS.md
 
 # Production builds & generated output
 
