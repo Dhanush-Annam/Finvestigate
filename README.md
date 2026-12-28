@@ -1,241 +1,237 @@
-# Finvestigate
+<div align="center">
+  <h1>Finvestigate</h1>
+  <p><strong>Read a company in plain language, then check every number against its filings.</strong><br>
+  Search a US or Indian company. See what looks strong, what needs a closer look,<br>
+  and a Bull vs. Bear comparison linked to the evidence behind each point.</p>
+  <p>
+    <a href="tsconfig.json"><img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&amp;logo=typescript&amp;logoColor=white" alt="TypeScript 5.9"></a>
+    <a href="package.json"><img src="https://img.shields.io/badge/Node.js-22.12%2B-34753C?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" alt="Node.js 22.12 or later"></a>
+    <a href="src/client/"><img src="https://img.shields.io/badge/React-19-155E75?style=flat-square&amp;logo=react&amp;logoColor=white" alt="React 19"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-07564D?style=flat-square" alt="MIT License"></a>
+  </p>
+  <p>
+    <a href="#overview">Overview</a> &middot;
+    <a href="#workflow">Workflow</a> &middot;
+    <a href="#features">Features</a> &middot;
+    <a href="#coverage">Coverage</a> &middot;
+    <a href="#architecture">Architecture</a> &middot;
+    <a href="#verified-benchmarks">Benchmarks</a> &middot;
+    <a href="#local-quickstart">Quickstart</a> &middot;
+    <a href="#documentation">Docs</a>
+  </p>
+</div>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D18.0.0-brightgreen.svg)](package.json)
-[![Tests](https://img.shields.io/badge/tests-117%2F117%20passing-brightgreen.svg)](package.json)
+<p align="center">
+  <a href="assets/company-search.png"><img src="assets/company-search.png" width="100%" alt="Finvestigate home screen with company search, a saved Apple sample report and four steps from search to comparison"></a>
+</p>
 
-Deterministic financial investigation engine and adversarial multi-agent debate platform for SEC EDGAR and BSE statutory filings.
+## Overview
 
-> **Statutory Filings (SEC / BSE)** → **Deterministic Math Core** → **Forensic Accounting Models** → **Adversarial AI Debate**
+A company can earn more, collect more cash and still have less left after buying long-term assets. Finding out why usually means switching between the income statement, cash flow statement and notes, then checking that the figures cover the same period.
 
----
+**Finvestigate** brings those figures into one report:
+
+- **What looks strong and what needs a closer look**, with every point linked to the annual figure behind it.
+- **A Bull vs. Bear comparison** built from verified figures with clickable filing sources. A rule-based comparison is ready by default; AI debate is optional and clearly labeled.
+- **A saved version**, so someone following your link can check the same numbers even after a refresh.
+
+In the Apple sample above, FY2025 net income was **USD 112.010 billion** and operating cash flow was **USD 111.482 billion**. The **$528 million gap** gives you a starting point for reading the cash flow statement. [Try it locally](#local-quickstart) with no API keys.
+
+## Workflow
+
+### 1. Search a company and read the plain-language report
+
+Search by name, ticker or Indian exchange symbol. Choose a listing and open **Overview**. Every report opens with what you get: verified annual figures, what looks strong or needs a closer look, and a direct link to the **Bull vs. Bear comparison**. Rule-based comparison is ready by default; AI debate is optional.
+
+Overview groups insights under **What looks strong**, **What needs a closer look**, **Context** and **Evidence limit**. Empty groups stay hidden, and when a saved version lacks comparable figures the report says so instead of inventing a call. Rows stay concise for a first read, then open the exact filing figure behind each one.
+
+In Microsoft’s FY2026 report, operating cash flow grew faster than earnings. The annual figures also show what Microsoft spent on long-term assets.
+
+<p align="center">
+  <a href="assets/msft-overview.png"><img src="assets/msft-overview.png" width="100%" alt="Microsoft FY2026 report with what looks strong, context, annual cash flow and net income trends, and annual figures"></a>
+</p>
+
+| Microsoft · USD billions | FY2025 | FY2026 |
+| --- | ---: | ---: |
+| Operating cash flow | 136.162 | 182.935 |
+| Less capital expenditures | 64.551 | 115.948 |
+| **Cash left after capital spending** | **71.611** | **66.987** |
+
+Capital spending grew by more than operating cash flow. That left **$4.624 billion less** after those purchases. How much of the spending will recur?
+
+### 2. Open the proof behind any number
+
+Select the FY2026 cash flow bar. **Reported figure** shows the full amount in dollars, the June 30 period end and the statement line in Microsoft’s 10-K. **Open filing** takes you to the source. **Copy reference** gives you the identifier used in the report.
+
+<p align="center">
+  <a href="assets/msft-cash-flow.png"><img src="assets/msft-cash-flow.png" width="100%" alt="Reported operating cash flow figure with its filing source, period, accounting tag and reference"></a>
+</p>
+
+### 3. Compare both sides with rule-based evidence
+
+**Debate** opens with the rule-based comparison built from saved filing figures. The verdict card states the qualitative conclusion up front — for example, “Neither side has enough evidence” or “Bull evidence looks stronger” — then shows the verified evidence selected on each side, one unresolved question to check in the filing, and separate fixed coverage scores clearly labeled as baseline context rather than a forecast, price target, rating or buy/sell signal. Click any figure to inspect its source, or expand the source inputs to see the annual values behind a comparison.
+
+The comparison stays available when AI is off or fails. If an AI run fails or only partially completes, the page says so and keeps showing the rule-based comparison instead of presenting it as an AI verdict.
+
+<p align="center">
+  <a href="assets/reliance-comparison.png"><img src="assets/reliance-comparison.png" width="100%" alt="Rule-based Bull and Bear comparison for Reliance with qualitative verdict, verified evidence, unresolved question and separate coverage scores"></a>
+</p>
+
+<p align="center">
+  <a href="assets/search-mobile.png"><img src="assets/search-mobile.png" width="26%" alt="Mobile home screen with company search and saved Apple sample report"></a>
+</p>
+
+### 4. Optional: add a verified AI debate
+
+Optional AI debate runs **Bull → Bear → Judge** on a saved report. Bull selects evidence for the case, Bear challenges it and Judge weighs both sides. Models return structured selections rather than free-form prose; the server validates every claim, citation and figure against the saved report before displaying the result.
+
+When the run completes, the verdict card leads with **Judge’s verdict** and an **Evidence assessment** tag. It states the qualitative conclusion, shows the verified evidence from both sides that the Judge recorded as weighed, explains why, and keeps the unresolved question clickable. If a stage fails or returns invalid evidence, the rule-based comparison remains available and no AI Judge label is shown.
+
+<p align="center">
+  <a href="assets/msft-ai-debate-full.png"><img src="assets/msft-ai-debate-verdict.png" width="100%" alt="Real cached verified AI debate for Microsoft showing Judge verdict, verified evidence weighed on both sides, unresolved question and separate rule-based coverage scores"></a>
+</p>
+
+<p align="center"><sub>Cached verified AI result for Microsoft’s saved FY2026 filing version, rendered offline by the current app with no model call at capture time. This run concluded “Neither side has enough evidence” while showing the 4 Bull and 2 Bear claims the Judge weighed, the unresolved capital-spending question, and the separate rule-based coverage scores.</sub></p>
+
+## Features
+
+- **Read the conclusion first.** The comparison leads with a plain-language verdict, the verified evidence from both sides, the question left open and clickable sources.
+- **Check a claim.** Enter an exact amount or try a deliberately wrong metric or currency. The report explains why a claim matched or failed.
+- **Review accounting signals.** See where earnings and cash diverge, or where receivables outpace sales. The Methods tab explains each screen and identifies missing inputs or sector exclusions.
+- **Revisit a report.** Use version history to reopen a comparison or copy a link to the precise version you reviewed.
+- **Take the evidence with you.** Filter by year or metric, print a summary or export the complete report to Markdown. The export includes rows hidden by the current filter.
+
+Verification establishes agreement with a saved report. Interpretations remain open to debate. Rule-based coverage scores are fixed baselines from available annual figures, not ratings, probabilities or investment advice. Finvestigate does not audit accounts, establish fraud or give investment advice.
+
+## Coverage
+
+| Source | What you can open |
+| --- | --- |
+| Bundled samples | Apple, NVIDIA, Intel, Infosys, TCS and Wipro work offline after installation. |
+| US · SEC EDGAR | Supported 10-K and 20-F reports using Company Facts and the filing index. |
+| India · NSE | Supported audited March year-end results in INR, including consolidated statements and selected standalone financial institutions. |
+| India · BSE | Bundled directory search. Filing retrieval is experimental and the exchange can block requests. |
+
+A directory match alone cannot guarantee a report. The reader needs comparable annual periods and consistent reporting scope. Banks and insurers use separate measures. See [listing examples and exceptions](evaluation/listing-coverage.md) and [filing reconciliation](evaluation/filing-reconciliation.md).
+
+## Tech stack
+
+| Layer | Technologies |
+| --- | --- |
+| Report interface | React 19, TypeScript 5.9, Vite 7, locally bundled Plus Jakarta Sans |
+| HTTP API | Node.js, Express 5, Zod 4, Helmet, Pino |
+| Filing readers | SEC JSON, Saxes for XML, htmlparser2 for HTML and inline XBRL |
+| Storage | SQLite via `better-sqlite3` by default, optional dedicated Turso database via `@libsql/client` |
+| Verification | Vitest, Playwright, compiled API checks over loopback HTTP |
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    A["Statutory Filings<br/>(SEC EDGAR / BSE)"] --> B["Ingestion Engine<br/>(10-K Duration / Restatement)"]
-    B --> C["Deterministic Math Core<br/>(Zero-LLM Ratios & Margins)"]
-    C --> D["Forensic Models<br/>(Beneish, Altman, Sloan, Piotroski)"]
-    D --> E{"3-Surface<br/>Verification Gate"}
-    E -->|"Passed"| F["Courtroom Debate & Terminal<br/>(Bull vs. Bear + Lineage Trace)"]
-    E -->|"Violations"| G["Purged & Logged<br/>to Audit Drawer"]
+flowchart TD
+    A["SEC Company Facts"] --> N["Normalize and align annual figures"]
+    I["NSE and experimental BSE filings"] --> N
+    S["Bundled samples"] --> N
+    N -->|Calculate changes and run screens| DB[("Versioned reports in SQLite or libSQL")]
+    DB --> D["Rule-based comparison"]
+    DB --> V["Claim and citation verifier"]
+    DB -.-> P["Optional provider routing and quotas"]
+    P -->|Bull → Bear → Judge| V
+    D --> API["Express API"]
+    V --> API
+    DB --> API
+    API --> UI["React report workspace"]
 ```
 
-Finvestigate eliminates Large Language Model (LLM) financial hallucinations by enforcing an evidence-grounded pipeline: LLMs never calculate numbers, cite ungrounded metrics, or summarize filings without deterministic verification.
+**Publishing a report.** The [report service](src/server/application/evidence-store.ts) shares work across matching requests in the same process. It assembles the report before writing the snapshot and current-version pointer in one transaction. A failed refresh leaves the previous version available.
 
-### Core Pipelines
+**Checking a claim against a version.** The [verifier](src/server/domain/assertions.ts) checks the company, version, reference, metric, annual period, unit and unrounded value. For a calculated figure it also checks the underlying facts. The [debate pipeline](src/server/infrastructure/llm/debate-pipeline.ts) renders claims from validated selections.
 
-- **Dual Regulatory Ingestion**: Ingests annual SEC EDGAR XBRL filings (`companyfacts`, 10-K duration tags filtered to 350–380 days with restatement deduplication) and Indian statutory accounting filings (BSE / Ind AS).
-- **Zero-LLM Math Core**: Financial ratios (YoY growth, gross margin, operating margin, Free Cash Flow) are computed strictly via pure TypeScript domain functions with runtime Zod schema validation and sign-flip guards.
-- **3-Surface Verification Barrier**: Intercepts ungrounded metrics, cross-company citation contamination, missing calculation references, and numeric drift before claims can reach presentations or debate outputs.
-- **Constrained Tri-Agent Debate**: An adversarial Bull vs. Bear debate moderated by an impartial Judge agent, featuring 1-turn automated citation self-correction and atomic fallback to deterministic synthesis if verification fails.
+## Project structure
 
----
-
-## Forensic & Accounting Models
-
-All financial calculations and anomaly detections are evaluated deterministically in pure TypeScript:
-
-| Model | Methodology | Decision Boundary |
-|---|---|---|
-| **Beneish M-Score** | 8-variable probabilistic model (`DSRI`, `GMI`, `AQI`, `SGI`, `DEPI`, `SGAI`, `LVGI`, `TATA`) | **M > -1.78**: Manipulation risk flag<br>**M ≤ -1.78**: Normal reporting |
-| **Altman Z-Score** | Multi-factor distress formula (working capital, retained earnings, EBIT, equity, sales) | **Z > 2.99**: Safe<br>**1.81 ≤ Z ≤ 2.99**: Grey Zone<br>**Z < 1.81**: Distress |
-| **Sloan Accruals** | Accrual ratio: `(Net Income − Operating Cash Flow) / Total Assets` | **> +10%**: Aggressive accruals<br>**< -10%**: Conservative / cash-backed |
-| **Piotroski F-Score** | 9-point fundamental scorecard across profitability, leverage, and efficiency | **8–9**: Strong<br>**5–7**: Moderate<br>**0–4**: Weak |
-| **Accounting Invariants** | YoY divergence between Cash Flow vs. Net Income, and Receivables vs. Revenue | **> 10% delta** triggers audit flag |
-
----
-
-## Institutional Terminal Interface
-
-The frontend provides a tabbed financial terminal:
-
-- **Executive Overview**: Key metrics, filing provenance, and fundamental health trust scoreboards.
-- **Forensic Radar**: Real-time evaluation of Beneish, Altman, Sloan, and Piotroski scores.
-- **Courtroom Debate**: Adversarial Bull vs. Bear debate stream with 1-turn citation self-repair and Judge verdict.
-- **Evidence Lineage DAG**: Interactive visual dependency graph linking raw SEC filings to derived calculations and claims.
-- **Compliance & Attack Center**: Audit drawer exposing verification rejection logs and live adversarial injection testing.
-- **Deep-Linking & Print CSS**: Browser URL routing (`/company/:ticker/:tab`) and dedicated vector PDF export styling.
-
----
-
-## API Reference
-
-The backend exposes a REST API on port `3001` (configurable via `PORT`):
-
-| Endpoint | Method | Auth | Description |
-|---|---|---|---|
-| `/health`, `/api/health` | `GET` | Public | Service health check returning `{ status: "ok", service: "finvestigate-api", version: "1.0.0" }` |
-| `/api/search` | `GET` | Public | Universal equities autocomplete across US (SEC) and Indian (BSE) tickers (`?q=<query>`) |
-| `/api/investigations/:ticker` | `GET` | Public | Full investigation payload (facts, ratios, forensic models, debate) |
-| `/api/investigations/:ticker/stream` | `GET` | Public | Server-Sent Events (SSE) live investigation progress and token stream |
-| `/api/verification-stats` | `GET` | Public | Verification audit statistics and rejection telemetry (supports optional `?ticker=<ticker>`) |
-| `/api/investigations/:ticker/attack` | `POST` | `API_SECRET_KEY` | Injects adversarial scenario to test verification resistance (`fabricated_id`, `cross_company`, `numeric_hallucination`, `sign_flip_mismatch`) |
-
-> [!NOTE]
-> Mutation endpoints require `API_SECRET_KEY` passed via `X-API-Key` or `Authorization: Bearer <key>` in production. In development mode, calls are permitted with a default policy header when `API_SECRET_KEY` is unset.
->
-> The API enforces a sliding-window rate limit (120 requests per 60 seconds per client IP), returning HTTP `429 Too Many Requests` with `retryAfterMs` on threshold breach.
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js `v18.0.0` or higher (Node 20+ or 22 recommended)
-- npm `v9.0.0` or higher
-- Docker (optional, for containerized runtimes)
-
-### Quickstart
-
-```bash
-# 1. Clone repository & install dependencies
-git clone https://github.com/Dhanush-Annam/Finvestigate.git
-cd Finvestigate
-npm install
-
-# 2. Configure environment
-cp .env.example .env
-
-# 3. Start development servers (Express API on :3001, Vite React on :5173)
-npm run dev:api   # Terminal 1
-npm run dev:web   # Terminal 2
-```
-
-> [!TIP]
-> **Zero-Config Offline Mode:** Finvestigate operates out-of-the-box using local SQLite (`better-sqlite3`). If external LLM API keys (`OPENAI_API_KEY` or `GEMINI_API_KEY`) are omitted, the engine automatically degrades to its deterministic debate generator with 100% test pass rates and zero external dependencies.
-
----
-
-## Environment Configuration
-
-Finvestigate supports dual LLM backends: OpenAI-compatible providers (Option A) and Google Gemini (Option B). When both are omitted, the engine automatically engages deterministic synthesis.
-
-Configure variables in `.env` as required:
-
-| Variable | Description | Required | Default |
-|---|---|---|---|
-| `OPENAI_API_KEY` | OpenAI-compatible API key (supporting OpenAI, Ollama, Groq, or proxies) | No (deterministic fallback) | — |
-| `OPENAI_BASE_URL` | Base URL for OpenAI-compatible completions | No | `https://api.openai.com/v1` |
-| `GEMINI_API_KEY` | Google AI Studio API key (also accepts `GOOGLE_GENAI_API_KEY`) | No (deterministic fallback) | — |
-| `LLM_MODEL` | Model identifier for debate synthesis | No | `auto:fast` (OpenAI) / `gemini-3.5-flash-lite` (Gemini) |
-| `SEC_USER_AGENT` | User-Agent header complying with SEC EDGAR fair access policy | No | `"Finvestigate Research contact@finvestigate.dev"` |
-| `TURSO_DATABASE_URL` | Turso Cloud libSQL connection URL for hosted persistence | No (falls back to local SQLite) | — |
-| `TURSO_AUTH_TOKEN` | Turso Cloud authentication token | If remote Turso URL set | — |
-| `TURSO_STRICT` | If `true`, throws on Turso connection error instead of falling back to SQLite | No | `false` |
-| `API_SECRET_KEY` | Secret token authorizing mutating attack endpoints | Production only | — |
-| `PORT` | HTTP server listening port | No | `3001` |
-| `NODE_ENV` | Runtime environment (`development`, `production`, `test`) | No | `development` |
-| `ALLOWED_ORIGINS` | Permitted CORS origins (comma-separated) | No | `http://localhost:5173, http://localhost:3000` |
-| `LOG_LEVEL` | Structured logging verbosity (`debug`, `info`, `warn`, `silent`) | No | `info` (silent in test) |
-
----
-
-## Production & Container Deployment
-
-### Local Production Build
-
-```bash
-# 1. Build frontend SPA and compile backend TypeScript
-npm run build:all
-
-# 2. Launch unified production server on :3001
-npm start
-```
-
-Alternatively, to build tiers individually:
-
-```bash
-npm run build       # Compiles client SPA to dist/
-npm run build:api   # Compiles backend TypeScript to server-dist/
-node server-dist/server/api/server.js
-```
-
-### Docker Multi-Stage Container
-
-The included multi-stage `Dockerfile` uses Node 22 Alpine, compiles client assets, prunes dev dependencies, runs an unprivileged `node` user, and includes a container healthcheck:
-
-```bash
-# Build and run production container
-docker build -t finvestigate .
-docker run -p 3001:3001 -e PORT=3001 finvestigate
-```
-
-### Vercel Serverless Deployment
-
-Finvestigate includes native Vercel configuration (`vercel.json` and `api/index.ts`):
-
-- **Build Command**: `npm run build`
-- **Output Directory**: `dist`
-- **Serverless API Function**: Routes `/api/*` and `/health` requests to the Express backend handler in `api/index.ts` (configured for Turso hosted persistence).
-
----
-
-## Developer Scripts & Testing
-
-| Command | Status | Purpose |
-|---|---|---|
-| `npm run dev:api` | Verified in manifest | Starts backend in development mode with hot reload (`tsx`) |
-| `npm run dev:web` | Verified in manifest | Starts Vite React frontend development server (`vite`) |
-| `npm run build` | Verified (Exit 0) | Compiles client SPA to `dist/` with typechecking |
-| `npm run build:api` | Verified (Exit 0) | Compiles server TypeScript to `server-dist/` |
-| `npm run build:all` | Verified (Exit 0) | Compiles both client SPA and server TypeScript |
-| `npm run clean:api` | Verified (Exit 0) | Removes the compiled `server-dist/` directory |
-| `npm run typecheck` | Verified (Exit 0) | Typechecks full codebase without emitting assets (`tsc --noEmit`) |
-| `npm start` | Verified in manifest | Compiles server TypeScript and launches unified production server |
-| `npm test` | Verified (Exit 0) | Executes full Vitest suite (117 tests across 16 files — 100% pass) |
-| `npm run test:watch` | Verified in manifest | Runs Vitest in interactive watch mode |
-| `npm run test:e2e` | Verified (Exit 0) | Runs production end-to-end verification against live server instance (11/11 pass) |
-| `npm run benchmark:llm` | Verified in manifest | Runs LLM grounding and hallucination benchmark suite |
-
-### Test Suite Architecture
-
-The test suite covers 117 tests across 16 test files with 100% pass rate:
-
-- **Unit Tests (`tests/unit/` — 5 files, 35 tests)**: Validates anomaly rules, financial formulas, fundamental scoring, reference integrity, and deterministic forensic models (Beneish M-Score, Altman Z-Score, Sloan Accruals, Piotroski F-Score).
-- **Forensic & Invariant Tests (`tests/forensic/` — 4 files, 40 tests)**: Enforces accounting invariants, semantic consistency, source reconciliation, and 3-surface verification gate rules.
-- **Integration Tests (`tests/integration/` — 6 files, 34 tests)**: Validates database repository adapters (SQLite & Turso), evidence store caching, live SEC EDGAR ingestion, LLM debate orchestration, and SSE streaming / search.
-- **Security Tests (`tests/security/` — 1 file, 8 tests)**: Validates adversarial attack injection, schema constraints, and mutation endpoint authentication policies.
-- **Production E2E Verification (`scripts/verify-prod-e2e.ts`)**: Spawns compiled production server, validates dual health endpoints, static asset delivery, full ticker retrieval, segregated audit telemetry, and mutation authorization enforcement (11/11 assertions pass).
-
----
-
-## Project Structure
-
-```
+```text
 Finvestigate/
+├── api/index.ts                 Serverless entry point
 ├── src/
-│   ├── client/                    # React 19 Single Page Application
-│   │   ├── components/            # Terminal tab components (ExecutiveOverview, ForensicRadar, etc.)
-│   │   ├── types/                 # Client UI view models & types
-│   │   ├── main.tsx               # SPA root component & state orchestrator
-│   │   └── styles.css             # Terminal design system & print styles
-│   ├── server/                    # Express 5 REST API & backend services
-│   │   ├── api/                   # Server entry, routing, CORS, rate limiting & mutation auth
-│   │   ├── application/           # Evidence store & pipeline orchestration services
-│   │   ├── domain/                # Financial math, forensic models & verification gates
-│   │   └── infrastructure/        # DB repositories (SQLite/Turso), LLM debate, and SEC/BSE sources
-│   └── shared/                    # Universal cross-tier Zod schemas, constants & types
-├── data/
-│   ├── cache/                     # Cached SEC ticker maps and historical facts
-│   ├── curated/                   # Curated US filings (NVDA, AAPL, MSFT, AMD, GOOGL, INTC)
-│   ├── finvestigate.db            # Local SQLite database (runtime-generated; git-ignored)
-│   └── raw/                       # Cached raw SEC EDGAR XBRL facts
-├── tests/                         # Vitest test suites (117 tests across 16 test files)
-│   ├── forensic/                  # Forensic invariant, semantic consistency & verification tests (4 files)
-│   ├── integration/               # Database, evidence store, EDGAR & LLM streaming/search tests (6 files)
-│   ├── security/                  # Adversarial attack API & mutation auth tests (1 file)
-│   └── unit/                      # Anomaly rules, calculations, forensic models & scorer unit tests (5 files)
-├── scripts/                       # Production E2E verification and LLM benchmarking utilities
-├── Dockerfile                     # Multi-stage Node 22 Alpine production container definition
-├── LICENSE                        # MIT License
-└── package.json                   # Project metadata, scripts, and dependencies
+│   ├── client/                  Search, charts, report views and exports
+│   ├── shared/                  Report types and claim schemas
+│   └── server/
+│       ├── api/                 Express routes and access checks
+│       ├── application/         Report assembly, reuse and refresh
+│       ├── domain/              Accounting rules and claim verification
+│       └── infrastructure/
+│           ├── sources/         Filing readers and listing directories
+│           ├── db/              Publication, adapters and quota storage
+│           └── llm/             Provider routing and debate stages
+├── data/raw/                    Bundled SEC extracts
+├── tests/                       Unit, filing, integration and security checks
+├── scripts/                     Browser journeys, HTTP checks and benchmarks
+├── evaluation/                  Recorded evidence, inputs and methodology
+└── docs/                        Architecture, accounting and deployment guides
 ```
 
----
+## Verified benchmarks
+
+[Recorded local run](evaluation/release-benchmark.json) · Windows x64 · Node.js 26.10.0 · December 27, 2026. Five rounds covered NVIDIA, Apple, Intel, Infosys and TCS. Each round started with an empty database.
+
+| Operation | Samples per adapter | SQLite p95 | Local libSQL p95 |
+| --- | ---: | ---: | ---: |
+| Build and publish the first report | 25 | 25.511 ms | 26.512 ms |
+| Read the current report from cache | 125 | 0.780 ms | 1.146 ms |
+| Read a specific saved version | 125 | 0.422 ms | 0.740 ms |
+
+These sequential, in-process measurements exclude network requests, HTTP, browser rendering and database setup. They describe this local workload only.
+
+**Claim verification.** Each adapter accepted **320 valid controls** and rejected **2,240 altered claims**. The [benchmark](scripts/benchmark-release.ts) changed one field at a time across seven fields, including a one-unit change to the amount. Both adapters ran the same cases.
+
+| [Controlled reliability checks](evaluation/offline-reliability-benchmark.json) | Observed result |
+| --- | --- |
+| 20 simultaneous callers for one uncached company | One simulated Company Facts fetch, one saved version, zero failures |
+| 200 cached reads in ten waves | Zero additional upstream requests |
+| Simulated outage and recovery | Ten callers failed after three shared attempts. No version was saved until the next successful request. |
+| Model concurrency limit of two | Each adapter admitted 2 of 20 requests and returned busy for 18. The test stopped before inference. |
+
+See the [benchmark methods, medians and reproduction commands](evaluation/benchmarks.md).
+
+## Local quickstart
+
+Use Node.js 22 (22.12 or newer), 24 or 26 and npm 9 or newer. Run these commands from the repository root.
+
+```bash
+npm ci
+npm run dev
+```
+
+Open the URL Vite prints, usually [localhost:5173](http://localhost:5173). Vite mounts the API on the same port. The default development database is local SQLite.
+
+1. Choose **Inspect sample report** on the Apple preview. **Overview** opens with what you get, grouped insights and a direct link to the **Bull vs. Bear comparison**.
+2. In **Overview**, select **Check a claim**. Choose **Matching figure** and click **Check against saved evidence**.
+3. Repeat with **Wrong currency** to see why the same amount is rejected.
+
+### Optional data and model settings
+
+Reports, saved versions, claim checks and the rule-based comparison work without API keys, external databases or model calls. Live SEC lookups use a monitored `SEC_USER_AGENT`; keep credentials server-side and out of version control.
+
+AI debate is optional and off by default. For a public demo, use only confirmed free-tier models with provider billing disabled; the app cannot inspect account billing. Private self-hosting can use local Ollama or explicitly opt in to paid providers, with usage paid by the operator. Selected report data is sent to the configured provider when AI runs.
+
+Follow the [AI setup guide](docs/DEPLOYMENT.md#ai-debate) and [environment template](.env.example) for configuration.
+
+## Testing
+
+| Local check | Result |
+| --- | --- |
+| `npm run verify` | Client and API builds passed, 375 tests passed across 37 files, four live SEC tests skipped, 21 production HTTP checks passed |
+| `npm run test:browser` | Passed report, citation, export, access and fallback checks across six samples |
+| `npm run test:journey` | Passed responsive layout, keyboard navigation, claim checks and reopening a saved version |
+
+Run the commands in order with Chrome installed. The [offline verification guide](docs/DEPLOYMENT.md#verification) covers the network guard, fixtures and browser options. These checks use simulated model responses.
+
+## Documentation
+
+- [Architecture and API](docs/ARCHITECTURE.md) covers report publication, endpoints and storage guarantees.
+- [Accounting methods](docs/ACCOUNTING.md) walks through formulas, sample calculations and exclusions.
+- [Evaluation evidence](evaluation/README.md) indexes reproducible benchmarks, filing comparisons and verification fixtures.
+- [Deployment](docs/DEPLOYMENT.md) covers Docker, persistent SQLite, dedicated Turso, AI access modes and verification.
 
 ## License
 
-Distributed under the MIT License. See [LICENSE](LICENSE) for more information.
+Finvestigate is available under the [MIT License](LICENSE).
