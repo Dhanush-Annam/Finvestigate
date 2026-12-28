@@ -1,4 +1,4 @@
-import { routedJSON, type LLMCallResult } from "./provider.js";
+import { routedJSON } from "./provider.js";
 import { BEAR_AGENT_SYSTEM_PROMPT } from "./prompts.js";
 import { BearAgentOutputSchema, type BearAgentOutput, type BullAgentOutput, type EvidencePack } from "./types.js";
 import type { AgentRunResult } from "./bull-agent.js";

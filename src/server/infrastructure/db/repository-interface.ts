@@ -1,4 +1,4 @@
-import type { Fact, Calculation, ClaimCheck, Finding, Debate } from "../../../shared/types/index.js";
+import type { Fact, Calculation, Debate } from "../../../shared/types/index.js";
 import type { CompanyRow, VerificationLog, InvestigationRun, Investigation } from "../../types/index.js";
 
 export interface SaveOptions {

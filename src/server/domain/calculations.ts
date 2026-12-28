@@ -64,7 +64,7 @@ function growthCalculation(
   };
 }
 
-export async function loadPeerFacts(peerTickers: string[]): Promise<Map<string, Fact[]>> {
+export async function loadPeerFacts(_peerTickers: string[]): Promise<Map<string, Fact[]>> {
   // Legacy peer estimates have no filing-backed lineage.
   return new Map();
 }

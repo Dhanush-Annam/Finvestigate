@@ -23,7 +23,7 @@ describe("Relational Database Repository Suite", () => {
   const testDbPath = resolve(process.cwd(), "data", "test_finvestigate.db");
 
   beforeEach(async () => {
-    vi.spyOn(orchestrator, "generateConstrainedAIDebate").mockImplementation(async (inv: any) => ({
+    vi.spyOn(orchestrator, "generateConstrainedAIDebate").mockImplementation(async () => ({
       bullCase: { arguments: [], overallStrength: 5 },
       bearCase: { arguments: [], overallStrength: 5 },
       judgeVerdict: { evidenceQuality: "HIGH", mostImportantUnresolvedQuestion: "None", explanation: "Mock" },

@@ -497,7 +497,7 @@ describe("All-stage pipeline failover, deadlines, non-retryables, and safe exhau
       const res = await generateStructuredAIDebate(nvda, {
         totalTimeoutMs: 90_000,
         pinnedRoutes: RECOMMENDED_ROUTES,
-        caller: async (stage, sys, input, timeoutMs, _a, routeOverride) => {
+        caller: async (stage, _sys, _input, timeoutMs, _a, routeOverride) => {
           callCount++;
           budgets.push(timeoutMs);
           const route = routeOverride ?? RECOMMENDED_ROUTES[stage];

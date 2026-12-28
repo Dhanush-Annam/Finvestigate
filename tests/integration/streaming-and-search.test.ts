@@ -1,5 +1,4 @@
 import { describe, expect, it, beforeAll } from "vitest";
-import { app } from "../../src/server/api/server.js";
 import { getRepository } from "../../src/server/infrastructure/db/repository.js";
 
 describe("Streaming SSE & Universal Search API", () => {
@@ -10,16 +9,6 @@ describe("Streaming SSE & Universal Search API", () => {
 
   describe("GET /api/search", () => {
     it("returns featured tickers when query is empty", async () => {
-      // Mock Express request using supertest-like fetch or direct app handle
-      const req = {
-        query: {},
-      } as any;
-      let resJson: any = null;
-      const res = {
-        json: (val: any) => { resJson = val; return res; },
-        status: () => res,
-      } as any;
-
       const { searchCompanies } = await import("../../src/server/infrastructure/sources/live-cik.js");
       const results = await searchCompanies("");
       expect(results.length).toBeGreaterThan(0);
@@ -51,7 +40,7 @@ describe("Streaming SSE & Universal Search API", () => {
       const stages: string[] = [];
       const messages: string[] = [];
 
-      const inv = await loadInvestigation("NVDA", (stage, progress, message) => {
+      const inv = await loadInvestigation("NVDA", (stage, _progress, message) => {
         stages.push(stage);
         messages.push(message);
       });

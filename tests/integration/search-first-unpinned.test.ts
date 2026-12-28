@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeEdgar } from "../../src/server/infrastructure/sources/live-edgar.js";
 import { resolveCik, searchCompanies } from "../../src/server/infrastructure/sources/live-cik.js";
 import { runFullPipeline } from "../../src/server/application/investigation-service.js";
-import { preparePublication } from "../../src/server/infrastructure/db/publication.js";
 import { generateStructuredAIDebate } from "../../src/server/infrastructure/llm/debate-pipeline.js";
 import { reportSections } from "../../src/client/report.js";
 import { setRepositoryForTest } from "../../src/server/infrastructure/db/repository.js";

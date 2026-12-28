@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import { listenOnFetchSafeServer } from "../../scripts/safe-port.mjs";
 import { app } from "../../src/server/api/server.js";
 import { getRepository } from "../../src/server/infrastructure/db/repository.js";

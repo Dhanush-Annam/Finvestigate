@@ -363,7 +363,7 @@ export function getSicMetaForFacts(facts: Fact[]): LiveSicMeta | undefined {
   return sicMetaByFacts.get(facts);
 }
 
-export async function fetchLiveCompanyFacts(cik: string, ticker: string, displayName: string, latest = false): Promise<Fact[] | null> {
+export async function fetchLiveCompanyFacts(cik: string, ticker: string, _displayName: string, latest = false): Promise<Fact[] | null> {
   const company = ticker.toUpperCase();
   const padded = cik.padStart(10,"0");
   if (!/^\d{10}$/.test(padded)) return null;

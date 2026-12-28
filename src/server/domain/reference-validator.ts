@@ -1,4 +1,4 @@
-import type { Finding, Calculation, Fact } from "../../shared/types/index.js";
+import type { Calculation, Fact } from "../../shared/types/index.js";
 import type { Investigation } from "../types/index.js";
 import { areSameCompanySync } from "./company-identity.js";
 

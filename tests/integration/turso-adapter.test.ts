@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
+import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { TursoAdapter } from "../../src/server/infrastructure/db/turso-adapter.js";
 import { setRepositoryForTest } from "../../src/server/infrastructure/db/repository.js";
 import type { Investigation } from "../../src/server/types/index.js";

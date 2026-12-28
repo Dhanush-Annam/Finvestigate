@@ -72,7 +72,7 @@ it.each([
 describe("paid debate over the same HTTP route used by the app", () => {
   let db: SqliteAdapter;
   let origin: string, url: string;
-  const send = vi.fn(async (target: RequestInfo | URL, init?: RequestInit) => {
+  const send = vi.fn(async (_target: RequestInfo | URL, init?: RequestInit) => {
     const { model, messages } = JSON.parse(String(init?.body));
     return Response.json(makeStructuredMockBody(model, messages[0].content, messages[1].content));
   });

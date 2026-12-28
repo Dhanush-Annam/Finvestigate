@@ -3,7 +3,7 @@ import { calculateFundamentalScores } from "../../src/server/domain/fundamental-
 import { buildCoreCalculations } from "../../src/server/domain/calculations.js";
 import { detectAnomalies } from "../../src/server/domain/findings.js";
 import { generateLiveDebate } from "../../src/server/infrastructure/llm/live-debate.js";
-import type { Calculation, Finding, Period, Fact } from "../../src/shared/types/index.js";
+import type { Calculation, Finding, Period } from "../../src/shared/types/index.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 

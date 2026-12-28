@@ -48,7 +48,6 @@ export function calculateFundamentalScores(
   const niGrowth = findCalc("netIncome_growth_yoy");
   const ocfGrowth = findCalc("operatingCashFlow_growth_yoy");
   const fcfCalc = findCalc("free_cash_flow");
-  const arGrowth = findCalc("receivables_growth_yoy");
   const cashConv = findCalc("cash_conversion_ratio");
   const capexOcf = findCalc("capex_to_ocf_ratio");
 

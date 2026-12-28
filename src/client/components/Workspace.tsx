@@ -1,7 +1,7 @@
 import { annualInputs, atAGlance, reportSector } from "../glance.js";
 import { AssertionDemo } from "./AssertionDemo.js";
 import { DebatePanel } from "./DebatePanel.js";
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Fact, Calculation } from "../../shared/types/index.js";
 import { type InvestigationData, labelFor, displayCalculationValue } from "../types/index.js";
 import { annualSeries } from "../series.js";

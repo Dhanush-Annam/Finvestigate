@@ -8,7 +8,6 @@ import { app } from "../../src/server/api/server.js";
 import { listenOnFetchSafeServer } from "../../scripts/safe-port.mjs";
 import { resolve } from "node:path";
 import { unlink } from "node:fs/promises";
-import type { Server } from "node:http";
 import type { Fact, Calculation } from "../../src/shared/types/index.js";
 
 describe("Forensic Release Gate — 9 Core Invariants Suite", () => {

@@ -1,7 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { fetchDomesticIndianFacts, isDomesticIndianCompany } from "../../src/server/infrastructure/sources/live-india.js";
+import { fetchDomesticIndianFacts } from "../../src/server/infrastructure/sources/live-india.js";
 import { GAAP_TAG_MAPPINGS, IFRS_TAG_MAPPINGS } from "../../src/server/infrastructure/sources/live-edgar.js";
 import { FactSchema } from "../../src/shared/types/index.js";
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { pointFor } from "../../shared/point.js";
 import type { CheckResult } from "../../shared/assertions.js";
 import { displayValue, labelFor, type InvestigationData } from "../types/index.js";

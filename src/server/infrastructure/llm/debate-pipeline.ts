@@ -2306,9 +2306,6 @@ function isValidReportRef(report: Investigation, refId: string): boolean {
   return Boolean(calc);
 }
 
-const defaultCaller: DebateModelCaller = (stage, system, input, timeoutMs, authorStats) =>
-  routedJSON(stage, system, input, timeoutMs, undefined, stage === "judge" ? authorStats : undefined);
-
 /**
  * Executes the real three-stage Bull -> Bear -> Judge pipeline against an
  * immutable report snapshot.

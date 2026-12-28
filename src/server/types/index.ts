@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { Fact, Calculation, Finding, ClaimCheck, Debate } from "../../shared/types/index.js";
 import type { detectAnomalies } from "../domain/findings.js";
-import type { buildCoreCalculations } from "../domain/calculations.js";
 import type { ScreeningCoverage } from "../../shared/types/index.js";
 
 export const InvestigationRunSchema = z.object({
