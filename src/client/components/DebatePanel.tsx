@@ -1,12 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import type {
-  DebateBalance,
   DebateResponse,
   DebateStageName,
   DebateStageStatus,
   VerifiedDebateArgument,
   VerifiedEvidenceChip,
 } from "../../shared/debate.js";
+import {
+  buildVerdictPresentation,
+  resolveUnresolvedEvidence,
+  type WeighedEvidenceSummary,
+} from "../debate-view.js";
 import { labelFor } from "../types/index.js";
 import type { InvestigationData } from "../types/index.js";
 import {
@@ -27,17 +31,16 @@ interface DebatePanelProps {
   onOpenEvidence: () => void;
 }
 
-const BALANCE_META: Record<DebateBalance, { label: string; tone: "bull" | "bear" | "neutral" | "muted" }> = {
-  bull_stronger: { label: "Bull evidence stronger", tone: "bull" },
-  bear_stronger: { label: "Bear evidence stronger", tone: "bear" },
-  equivalent: { label: "Equivalent evidence", tone: "neutral" },
-  insufficient_evidence: { label: "Insufficient evidence", tone: "muted" },
-};
-
 const STAGE_LABEL: Record<DebateStageName, string> = {
   bull: "1. Bull case",
   bear: "2. Bear rebuttal",
   judge: "3. Judge weighing",
+};
+
+const FALLBACK_STAGE_LABEL: Record<DebateStageName, string> = {
+  bull: "1. Bull case",
+  bear: "2. Bear rebuttal",
+  judge: "3. Unresolved question",
 };
 
 const STAGE_STATE_TEXT: Record<DebateStageStatus["state"], string> = {
@@ -109,6 +112,260 @@ function resolveHumanRef(data: InvestigationData, refId: string): { label: strin
 
 function cleanDisplayStatement(statement: string): string {
   return statement.replace(/^Contrasting\s+\[[^\]]+\](?:,\s*\[[^\]]+\])*:\s*/i, "");
+}
+
+type JudgeEvidenceView = { ref: string; label: string; period: string; value: string };
+
+interface DebateVerdictCardProps {
+  debate: DebateResponse;
+  verdict: ReturnType<typeof buildVerdictPresentation>;
+  judgeEvidenceItems: JudgeEvidenceView[];
+  onInspectRef: (refId: string) => void;
+  coverageHelp: React.ReactNode;
+}
+
+/** Pure verdict presentation, extracted so the same markup is unit-testable offline. */
+export function DebateVerdictCard({
+  debate,
+  verdict,
+  judgeEvidenceItems,
+  onInspectRef,
+  coverageHelp,
+}: DebateVerdictCardProps) {
+  const isInterpretation = verdict.aiJudge;
+  const bullScore = debate.judgeVerdict.bullScore;
+  const bearScore = debate.judgeVerdict.bearScore;
+  const matchedEvidenceCount = verdict.bull.items.length + verdict.bear.items.length;
+  const recordedEvidenceCount =
+    (debate.judgeVerdict.weighedBullRefs?.length ?? 0) +
+    (debate.judgeVerdict.weighedBearRefs?.length ?? 0);
+  const evidenceHeading = verdict.aiJudge
+    ? matchedEvidenceCount > 0
+      ? "Verified evidence the Judge weighed"
+      : recordedEvidenceCount > 0
+        ? "Recorded weighed evidence could not be matched"
+        : "Verified evidence in this saved version"
+    : "Verified evidence in this comparison";
+
+  function renderWeighedSide(
+    side: "bull" | "bear",
+    label: string,
+    summary: WeighedEvidenceSummary,
+    aiJudge: boolean,
+    caseSummary: string,
+  ) {
+    const Icon = side === "bull" ? TrendingUpIcon : TrendingDownIcon;
+    const safeSummary = typeof caseSummary === "string" ? caseSummary.trim() : "";
+    const emptyCopy = aiJudge
+      ? summary.recordCount > 0
+        ? `No ${label} claims could be matched to the recorded weighed evidence.`
+        : `No ${label} claims were recorded as weighed.`
+      : `No ${label.toLowerCase()} evidence rows were selected for this comparison.`;
+    return (
+      <section
+        className="debate-weighed-side"
+        data-side={side}
+        aria-label={`${label} case summary and verified evidence`}
+      >
+        <div className="debate-weighed-side-head">
+          <h4>
+            <Icon size={14} />
+            {label} case
+          </h4>
+          <span>
+            {summary.items.length > 0
+              ? `${summary.items.length} ${aiJudge ? "weighed" : "selected"}`
+              : "None"}
+          </span>
+        </div>
+        {safeSummary && <p className="debate-weighed-case-summary">{safeSummary}</p>}
+        {summary.items.length > 0 ? (
+          <div className="debate-weighed-list">
+            {summary.items.map((item) => (
+              <div className="debate-weighed-item" key={`${side}-${item.ref}`}>
+                <button
+                  type="button"
+                  className="debate-evidence-btn debate-weighed-chip"
+                  onClick={() => onInspectRef(item.ref)}
+                  aria-label={`Inspect source for ${item.label}${item.value ? ` ${item.value}` : ""}${item.period ? ` for ${item.period}` : ""}`}
+                >
+                  <span className="debate-ev-label">{item.label}</span>
+                  {item.value && <strong>{item.value}</strong>}
+                  {item.period && <span className="debate-ev-period">{item.period} ›</span>}
+                </button>
+                {item.statement.trim() && (
+                  <p className="debate-weighed-claim">{cleanDisplayStatement(item.statement)}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="debate-empty debate-weighed-empty">{emptyCopy}</p>
+        )}
+      </section>
+    );
+  }
+
+  return (
+    <>
+      {verdict.showStages && (
+        <div className="debate-run-status" role="status" aria-label="AI debate completion status">
+          <AlertTriangleIcon size={17} />
+          <div>
+            <strong>
+              {debate.status === "partial"
+                ? "AI debate partially completed — showing the rule-based comparison."
+                : "AI debate did not complete — showing the rule-based comparison."}
+            </strong>
+            <ul>
+              {verdict.stages.map((stage) => (
+                <li key={stage.stage} data-state={stage.state}>
+                  {stage.summary}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {/* Verdict leads on desktop & mobile */}
+      <div className="debate-judge-card" data-tone={verdict.tone}>
+        <div className="debate-judge-top">
+          <div className="debate-verdict-labels">
+            <div className="debate-judge-heading">
+              <ScaleIcon size={18} />
+              <strong>{verdict.kicker}</strong>
+            </div>
+            <span className="debate-verdict-tag" data-ai={verdict.aiJudge ? "true" : "false"}>
+              {verdict.tag}
+            </span>
+          </div>
+          <div className="debate-judge-pills">
+            <span
+              className="debate-quality-pill"
+              title={
+                isInterpretation
+                  ? "Judge interpretive assessment of available disclosures — not proof or an audit."
+                  : "Deterministic coverage indicator based on available core annual calculations — not proof."
+              }
+            >
+              {isInterpretation
+                ? `Judge interpretation: ${debate.judgeVerdict.evidenceQuality}`
+                : `Deterministic coverage: ${debate.judgeVerdict.evidenceQuality}`}
+            </span>
+          </div>
+        </div>
+
+        <div className="debate-verdict-headline">
+          <h3 className="debate-verdict-title" data-tone={verdict.tone}>
+            {verdict.conclusionTitle}
+          </h3>
+          <p className="debate-verdict-why">{verdict.why}</p>
+        </div>
+
+        <p className="debate-judge-finding debate-verdict-record">
+          <span>Recorded note: </span>
+          {debate.judgeVerdict.explanation}
+        </p>
+
+        <div className="debate-weighed">
+          <div className="debate-weighed-head">
+            <strong>{evidenceHeading}</strong>
+            <span>
+              {verdict.aiJudge
+                ? "Filing figures and claims come from the verified saved version; the Judge selected which claims to weigh. Click any figure to inspect its source."
+                : "Filing figures and claims come from the verified saved version and were selected by fixed rules. Click any figure to inspect its source."}
+            </span>
+          </div>
+          <div className="debate-weighed-grid">
+            {renderWeighedSide(
+              "bull",
+              "Bull",
+              verdict.bull,
+              verdict.aiJudge,
+              debate.bullCase?.summary ?? "",
+            )}
+            {renderWeighedSide(
+              "bear",
+              "Bear",
+              verdict.bear,
+              verdict.aiJudge,
+              debate.bearCase?.summary ?? "",
+            )}
+          </div>
+          {verdict.bull.unmatched + verdict.bear.unmatched > 0 && (
+            <p className="debate-weighed-note">
+              Some recorded evidence references could not be matched to verified claims and are
+              omitted from this assessment.
+            </p>
+          )}
+          {verdict.bull.duplicates + verdict.bear.duplicates > 0 && (
+            <p className="debate-weighed-note">Duplicate evidence references are shown once.</p>
+          )}
+        </div>
+
+        <div className="debate-judge-question-box">
+          <span className="debate-judge-kicker">Unresolved question to check in the filing</span>
+          <h3 className="debate-judge-question">
+            {debate.judgeVerdict.mostImportantUnresolvedQuestion}
+          </h3>
+          {judgeEvidenceItems.length > 0 && (
+            <div className="debate-judge-refs">
+              <span>Related evidence:</span>
+              {judgeEvidenceItems.map((item) => {
+                const text = item.period ? `${item.label} · ${item.period}` : item.label;
+                return (
+                  <button
+                    key={item.ref}
+                    type="button"
+                    className="debate-ref-chip"
+                    onClick={() => onInspectRef(item.ref)}
+                    aria-label={`Inspect ${item.label}${item.period ? ` for ${item.period}` : ""}${item.value ? ` (${item.value})` : ""}`}
+                  >
+                    {text}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="debate-coverage" aria-label="Rule-based evidence coverage">
+          <div className="debate-coverage-head">
+            <strong>Rule-based evidence coverage</strong>
+            <span>
+              {verdict.aiJudge
+                ? "Baseline scores, separate from the Judge’s verdict"
+                : "Baseline scores, separate from the comparison above"}
+            </span>
+          </div>
+          <div className="debate-coverage-grid">
+            <div className="debate-coverage-score" data-side="bull">
+              <span>Bull coverage score</span>
+              <strong>
+                {bullScore.toFixed(1)}
+                <small>/10</small>
+              </strong>
+            </div>
+            <div className="debate-coverage-score" data-side="bear">
+              <span>Bear coverage score</span>
+              <strong>
+                {bearScore.toFixed(1)}
+                <small>/10</small>
+              </strong>
+            </div>
+          </div>
+          <div className="debate-coverage-caption">
+            <span>
+              Fixed rule-based score (range 1.0–9.5) from available annual figures. Not a
+              forecast, price target, rating, or buy/sell signal.
+            </span>
+            {coverageHelp}
+          </div>
+        </div>
+      </div>
+    </>
+  );
 }
 
 export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }: DebatePanelProps) {
@@ -254,35 +511,50 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
 
   function renderChallengeChips(arg: VerifiedDebateArgument, bullArgs: VerifiedDebateArgument[]) {
     if (arg.challengeLabels && arg.challengeLabels.length > 0) {
-      return arg.challengeLabels.map((item) => (
-        <button
-          key={`${arg.id}-ch-${item.ref}`}
-          type="button"
-          className="debate-challenge-link"
-          onClick={() => onInspectRef(item.ref)}
-          aria-label={`Inspect challenged Bull claim ${item.argId}: ${item.label}`}
-        >
-          {item.label}
-        </button>
-      ));
+      const seenLabels = new Set<string>();
+      return arg.challengeLabels
+        .filter((item) => {
+          const key = `${item.argId}:${item.ref}`;
+          if (!item.ref || !item.label || seenLabels.has(key)) return false;
+          seenLabels.add(key);
+          return true;
+        })
+        .map((item) => (
+          <button
+            key={`${arg.id}-ch-${item.argId}-${item.ref}`}
+            type="button"
+            className="debate-challenge-link"
+            onClick={() => onInspectRef(item.ref)}
+            aria-label={`Inspect challenged Bull claim ${item.argId}: ${item.label}`}
+          >
+            {item.label}
+          </button>
+        ));
     }
     if (!arg.challengesRefs || arg.challengesRefs.length === 0) return null;
-    return arg.challengesRefs.map((ref) => {
-      const matchedBull = bullArgs.find((b) => b.evidence[0]?.reference === ref);
-      const human = resolveHumanRef(data, ref);
-      const aria = matchedBull ? `${matchedBull.id} · ${human.label}` : human.period ? `${human.label} · ${human.period}` : human.label;
-      return (
-        <button
-          key={`${arg.id}-ch-${ref}`}
-          type="button"
-          className="debate-challenge-link"
-          onClick={() => onInspectRef(ref)}
-          aria-label={`Inspect challenged Bull claim: ${aria}`}
-        >
-          {human.label}
-        </button>
-      );
-    });
+    const seenRefs = new Set<string>();
+    return arg.challengesRefs
+      .filter((ref) => {
+        if (!ref || seenRefs.has(ref)) return false;
+        seenRefs.add(ref);
+        return true;
+      })
+      .map((ref) => {
+        const matchedBull = bullArgs.find((b) => b.evidence[0]?.reference === ref);
+        const human = resolveHumanRef(data, ref);
+        const aria = matchedBull ? `${matchedBull.id} · ${human.label}` : human.period ? `${human.label} · ${human.period}` : human.label;
+        return (
+          <button
+            key={`${arg.id}-ch-${ref}`}
+            type="button"
+            className="debate-challenge-link"
+            onClick={() => onInspectRef(ref)}
+            aria-label={`Inspect challenged Bull claim: ${aria}`}
+          >
+            {human.label}
+          </button>
+        );
+      });
   }
 
   function renderArgument(
@@ -411,12 +683,8 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
   }
 
   const badge = modeBadgeMeta(debate);
-  const balanceMeta = BALANCE_META[debate.judgeVerdict.balance];
-  const bullScore = debate.judgeVerdict.bullScore;
-  const bearScore = debate.judgeVerdict.bearScore;
-  const totalScore = bullScore + bearScore || 10;
-  const bullPct = Math.round((bullScore / totalScore) * 100);
-  const bearPct = 100 - bullPct;
+  const verdict = buildVerdictPresentation(debate);
+  const isInterpretation = verdict.aiJudge;
   const aiStatus = debate.aiStatus;
   const isPublicFree = aiStatus?.mode === "public_free";
   const publicState = aiStatus?.publicState;
@@ -431,30 +699,29 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
     !((isPublicFree || paidLocal) && debate.status === "complete" && debate.mode === "ai_verified");
   const isAuthenticatedMode = aiStatus?.mode === "authenticated";
   const isMockPreview = debate.mode === "ai_mock_verified";
-  const isInterpretation =
-    debate.judgeVerdict.evidenceQualityBasis === "ai_interpretation" ||
-    debate.judgeVerdict.origin !== "deterministic";
-  const hasStageIssue = (["bull", "bear", "judge"] as DebateStageName[]).some((n) =>
-    ["rejected", "failed"].includes(debate.stages[n].state),
+  const hasStageIssue = verdict.showStages;
+
+  const dataHasRef = (ref: string) =>
+    data.facts.some((f) => f.factId === ref) || data.calculations.some((c) => c.calcId === ref);
+
+  const judgeEvidenceItems = resolveUnresolvedEvidence(
+    debate,
+    dataHasRef,
+    (ref) => resolveHumanRef(data, ref),
   );
 
-  const judgeEvidenceItems =
-    debate.judgeVerdict.unresolvedQuestionEvidence &&
-    debate.judgeVerdict.unresolvedQuestionEvidence.length > 0
-      ? debate.judgeVerdict.unresolvedQuestionEvidence
-      : debate.judgeVerdict.unresolvedQuestionEvidenceRefs.map((ref) => {
-          const human = resolveHumanRef(data, ref);
-          return { ref, label: human.label, period: human.period ?? "", value: "" };
-        });
-
   return (
-    <section className="debate-panel" aria-label="Three-stage Bull, Bear, and Judge evidence debate">
+    <section
+      className="debate-panel"
+      aria-label={verdict.aiJudge ? "Bull, Bear, and Judge evidence debate" : "Bull and Bear evidence comparison"}
+    >
       <div className="debate-header">
         <div>
           <h2>Bull vs. Bear debate</h2>
           <p className="debate-subtitle">
-            Both sides grounded in this saved filing snapshot. Numbers are checked against filings;
-            polarity and balance are interpretive, never investment advice.
+            What supports the company and what could go wrong, built only from verified figures in
+            this saved filing. Rule-based comparison is always included; AI debate is optional and
+            labeled separately from the evidence coverage scores.
           </p>
         </div>
         <div className="debate-badge-stack">
@@ -472,84 +739,13 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
         </div>
       </div>
 
-      {/* Takeaway FIRST: Judge assessment leads on desktop & mobile */}
-      <div className="debate-judge-card">
-        <div className="debate-judge-top">
-          <div className="debate-judge-heading">
-            <ScaleIcon size={18} />
-            <strong>Key takeaway</strong>
-          </div>
-          <div className="debate-judge-pills">
-            <span className="debate-balance-pill" data-tone={balanceMeta.tone}>
-              {balanceMeta.label}
-            </span>
-            <span
-              className="debate-quality-pill"
-              title={
-                isInterpretation
-                  ? "Judge interpretive assessment of available disclosures — not proof or an audit."
-                  : "Deterministic coverage indicator based on available core annual calculations — not proof."
-              }
-            >
-              {isInterpretation
-                ? `Judge interpretation: ${debate.judgeVerdict.evidenceQuality}`
-                : `Deterministic coverage: ${debate.judgeVerdict.evidenceQuality}`}
-            </span>
-          </div>
-        </div>
-
-        <div className="debate-judge-question-box">
-          <span className="debate-judge-kicker">Most important question to check in filings</span>
-          <h3 className="debate-judge-question">
-            {debate.judgeVerdict.mostImportantUnresolvedQuestion}
-          </h3>
-          {judgeEvidenceItems.length > 0 && (
-            <div className="debate-judge-refs">
-              <span>Related evidence:</span>
-              {judgeEvidenceItems.map((item) => {
-                const text = item.period ? `${item.label} · ${item.period}` : item.label;
-                return (
-                  <button
-                    key={item.ref}
-                    type="button"
-                    className="debate-ref-chip"
-                    onClick={() => onInspectRef(item.ref)}
-                    aria-label={`Inspect ${item.label}${item.period ? ` for ${item.period}` : ""}${item.value ? ` (${item.value})` : ""}`}
-                  >
-                    {text}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <p className="debate-judge-finding">{debate.judgeVerdict.explanation}</p>
-
-        <div className="debate-meter">
-          <div className="debate-meter-labels">
-            <span className="debate-bull-text">
-              Bull baseline {bullScore.toFixed(1)}/10 ({bullPct}%)
-            </span>
-            <span className="debate-bear-text">
-              Bear baseline {bearScore.toFixed(1)}/10 ({bearPct}%)
-            </span>
-          </div>
-          <div className="debate-meter-track" aria-hidden="true">
-            <div className="debate-meter-bull" style={{ width: `${bullPct}%` }} />
-            <div className="debate-meter-bear" style={{ width: `${bearPct}%` }} />
-          </div>
-          <div className="debate-meter-caption">
-            <span>
-              {isInterpretation
-                ? "Deterministic coverage baseline (1.0–9.5) · separate from Judge reading"
-                : "Evidence-coverage baseline (1.0–9.5)"}
-            </span>
-            {coverageHelp}
-            <span>Not a price target or rating</span>
-          </div>
-        </div>
-      </div>
+      <DebateVerdictCard
+        debate={debate}
+        verdict={verdict}
+        judgeEvidenceItems={judgeEvidenceItems}
+        onInspectRef={onInspectRef}
+        coverageHelp={coverageHelp}
+      />
 
       {/* Balanced side-by-side Bull vs Bear reading columns */}
       <div className="debate-columns">
@@ -700,10 +896,14 @@ export function DebatePanel({ coverageHelp, data, onInspectRef, onOpenEvidence }
             const displayState = running ? "pending" : st.state;
             const model = modelLabel(st);
             const fallbackNote = fallbackLabel(st);
+            const stageLabel =
+              stageName === "judge" && !isInterpretation && !verdict.fallbackIssue
+                ? FALLBACK_STAGE_LABEL[stageName]
+                : STAGE_LABEL[stageName];
             return (
               <li key={stageName} className="debate-stage-card" data-state={displayState}>
                 <div className="debate-stage-top">
-                  <strong>{STAGE_LABEL[stageName]}</strong>
+                  <strong>{stageLabel}</strong>
                   <span className="debate-stage-state" data-state={displayState}>
                     {running ? (
                       "Awaiting result"
