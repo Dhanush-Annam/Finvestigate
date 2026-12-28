@@ -45,11 +45,31 @@ export function annualInputs(d: InvestigationData) {
   return { period, figure, cash, income, conversion, growth, freeCash };
 }
 
+export type InsightLabel = "Strength" | "Closer look" | "Context" | "Limit";
 export type Insight = {
-  label: "Strength" | "Closer look" | "Context" | "Limit";
+  label: InsightLabel;
   text: string;
   links: (Fact | Calculation)[];
 };
+export type InsightGroup = {
+  label: InsightLabel;
+  heading: string;
+  items: Insight[];
+};
+
+const INSIGHT_GROUPS: { label: InsightLabel; heading: string }[] = [
+  { label: "Strength", heading: "What looks strong" },
+  { label: "Closer look", heading: "What needs a closer look" },
+  { label: "Context", heading: "Context" },
+  { label: "Limit", heading: "Evidence limit" },
+];
+
+/** Keep the brief in plain-language groups while hiding empty groups. */
+export function groupInsights(items: Insight[]): InsightGroup[] {
+  return INSIGHT_GROUPS
+    .map(({ label, heading }) => ({ label, heading, items: items.filter((item) => item.label === label) }))
+    .filter((group) => group.items.length > 0);
+}
 
 export function atAGlance(d: InvestigationData) {
   const {period, cash, income, conversion, growth, freeCash} = annualInputs(d);

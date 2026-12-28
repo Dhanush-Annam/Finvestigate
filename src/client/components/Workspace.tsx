@@ -1,4 +1,4 @@
-import { annualInputs, atAGlance, reportSector } from "../glance.js";
+import { annualInputs, atAGlance, groupInsights, reportSector } from "../glance.js";
 import { AssertionDemo } from "./AssertionDemo.js";
 import { DebatePanel } from "./DebatePanel.js";
 import { useEffect, useRef, useState } from "react";
@@ -273,6 +273,10 @@ const EVIDENCE_PAGE_SIZE = 20;
 export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props) {
   const sector = reportSector(data);
   const brief = atAGlance(data);
+  const briefGroups = groupInsights(brief.items);
+  const hasDirectionalCall = briefGroups.some(
+    (group) => group.label === "Strength" || group.label === "Closer look",
+  );
   const { figure } = annualInputs(data);
   const available = sector
     ? Object.fromEntries(data.facts.map((f) => [f.metric, labelFor(f.metric)]))
@@ -431,6 +435,22 @@ export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props
 
         {tab === "overview" && (
           <>
+            <section className="report-opening" aria-label="What this report gives you">
+              <p>
+                <strong>What you get:</strong> verified annual figures, what looks strong or needs
+                a closer look, and a Bull vs. Bear comparison linked to the filing.
+                <span className="report-opening-mode">
+                  Rule-based comparison is ready by default; AI debate is optional.
+                </span>
+              </p>
+              <button
+                type="button"
+                className="report-opening-link"
+                onClick={() => navigate("debate")}
+              >
+                Open Bull vs. Bear comparison <span aria-hidden="true">›</span>
+              </button>
+            </section>
             <section className="exec-brief" aria-label="Executive brief">
               <div className="exec-brief-summary">
                 <div className="brief-heading">
@@ -438,20 +458,44 @@ export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props
                   <span>{brief.heading}</span>
                 </div>
                 <div className="brief-insights">
-                  {brief.items.map(({label, text, links}, i) => (
-                    <div key={i}>
-                      <strong data-label={label}>{label}</strong>
-                      <p>{text}</p>
-                      <div className="brief-links">
-                        {links.map(row => (
-                          <button className="brief-link" key={row.metric} onClick={() => inspect(row)}>
-                            {labelFor(row.metric)} <span aria-hidden="true">›</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                  {briefGroups.map((group, groupIndex) => (
+                    <section
+                      className="brief-group"
+                      data-label={group.label}
+                      key={group.label}
+                      aria-labelledby={`brief-group-${groupIndex}`}
+                    >
+                      <h3 className="brief-group-title" id={`brief-group-${groupIndex}`}>
+                        {group.heading}
+                      </h3>
+                      {group.items.map(({ text, links }, itemIndex) => (
+                        <div className="brief-item" key={itemIndex}>
+                          <p>{text}</p>
+                          {links.length > 0 && (
+                            <div className="brief-links">
+                              {links.map((row, linkIndex) => (
+                                <button
+                                  className="brief-link"
+                                  key={`${row.metric}-${linkIndex}`}
+                                  onClick={() => inspect(row)}
+                                >
+                                  {labelFor(row.metric)}{" "}
+                                  <span aria-hidden="true">›</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </section>
                   ))}
                 </div>
+                {!hasDirectionalCall && (
+                  <p className="brief-directional-note">
+                    This version does not make a strength or concern call from its comparable
+                    figures.
+                  </p>
+                )}
               </div>
               <div className="kpi-strip">
                 {(sector
@@ -619,13 +663,13 @@ export function Workspace({ data, tab, openClaimCheck = false, navigate }: Props
                 <span className="snapshot-debate-head">
                   <strong>
                     <ScaleIcon size={15} />
-                    Bull vs. Bear debate
+                    Bull vs. Bear comparison
                   </strong>
-                  <span>Open debate ›</span>
+                  <span>Open comparison ›</span>
                 </span>
                 <span className="snapshot-debate-text">
-                  Three-stage evidence comparison (Bull → Bear → Judge) with deterministic
-                  verification and clickable filing sources.
+                  Compare what looks strong against what needs a closer look, with clickable filing
+                  sources. Rule-based comparison is ready by default; AI debate is optional.
                 </span>
               </button>
 

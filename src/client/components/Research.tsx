@@ -415,7 +415,7 @@ function SampleDossier({ open }: Select) {
       <aside className="sample-dossier" aria-label="Example report preview">
         <div className="dossier-kicker-row">
           <span>Saved sample preview</span>
-          <span>Deterministic filing check · No AI</span>
+          <span>Rule-based comparison · No AI</span>
         </div>
 
         <div className="dossier-head">
@@ -481,19 +481,19 @@ function SampleDossier({ open }: Select) {
           </div>
         )}
 
-        <div className="dossier-story" aria-label="How evidence is weighed">
+        <div className="dossier-story" aria-label="How this sample compares evidence">
           <div className="dossier-story-track" aria-hidden="true">
             <span className="story-node" data-role="bull">Bull</span>
             <span className="story-rail" />
             <span className="story-node" data-role="bear">Bear</span>
             <span className="story-rail" />
             <span className="story-node" data-role="judge">
-              <ScaleIcon size={12} /> Judge
+              <ScaleIcon size={12} /> Question
             </span>
           </div>
           <p>
-            Every report weighs favorable numbers against risk signals before pointing to the
-            single question worth checking in the original filing.
+            A rule-based comparison sets favorable figures beside risk signals, then points to the
+            question worth checking in the original filing. Optional AI debate is always labeled.
           </p>
         </div>
 
@@ -592,9 +592,10 @@ export function Home({ open }: Select) {
           <div className="lead-copy">
             <h1>Check a company against its filings.</h1>
             <p>
-              Search supported US and Indian companies to see whether profits turned into real
-              cash, spot accounting shifts worth reviewing, and read both sides linked directly to
-              official annual reports.
+              Search a US or Indian company for a plain-language report: what looks strong, what
+              needs a closer look, and the filing figures behind each point. Click any number to
+              verify it, then compare the Bull and Bear cases. A rule-based comparison is ready by
+              default — AI debate is optional.
             </p>
             <div className="lead-search">
               <Search open={open} variant="hero" />
@@ -622,25 +623,31 @@ export function Home({ open }: Select) {
 
         <section className="how-strip" aria-label="How Finvestigate works">
           <div>
-            <h2>See if profits became real cash</h2>
+            <h2>1. Search a company</h2>
             <p>
-              Compares two consecutive annual reports side by side — sales, profit, operating cash,
-              and unpaid customer bills (receivables). When a line is missing, we say so instead of
-              guessing.
+              Pick a supported US or Indian listing to open a report built from saved annual
+              filings. Missing figures are disclosed instead of guessed.
             </p>
           </div>
           <div>
-            <h2>Weigh both sides with proof</h2>
+            <h2>2. Read the plain-language report</h2>
             <p>
-              Compare favorable trends with warning signs in the Bull → Bear → Judge view.
-              Use the rule-based comparison or run an AI debate when available.
+              See what looks strong, what needs a closer look, and whether profits turned into
+              cash. Every summary point links to the annual figure behind it.
             </p>
           </div>
           <div>
-            <h2>Click any number to verify it</h2>
+            <h2>3. Open the proof</h2>
             <p>
-              Every chart bar, table value, and debate point opens the exact unrounded amount,
-              filing date, and source document. You can also test whether a claimed figure matches.
+              Click any chart bar, table value, or evidence chip to see the exact unrounded
+              amount, filing date, and source document.
+            </p>
+          </div>
+          <div>
+            <h2>4. Compare both sides</h2>
+            <p>
+              See the Bull and Bear cases with clickable sources. A rule-based comparison is ready
+              by default; AI debate is optional and clearly labeled.
             </p>
           </div>
         </section>
@@ -765,8 +772,9 @@ export function Home({ open }: Select) {
         <footer className="home-footer">
           <p>
             Checks compare numeric claims against saved filing snapshots — not an independent
-            audit, proof of fraud, or buy/sell investment advice. Missing inputs and out-of-scope
-            models are disclosed explicitly rather than estimated.
+            audit, proof of fraud, or buy/sell investment advice. Rule-based comparisons are ready
+            by default; AI debate is optional and labeled separately. Missing inputs and
+            out-of-scope models are disclosed explicitly rather than estimated.
           </p>
           <p>
             <CheckIcon size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />

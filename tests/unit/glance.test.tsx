@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { Workspace } from "../../src/client/components/Workspace.js";
-import { atAGlance } from "../../src/client/glance.js";
+import { atAGlance, groupInsights } from "../../src/client/glance.js";
 import type { InvestigationData } from "../../src/client/types/index.js";
 import { buildCoreCalculations } from "../../src/server/domain/calculations.js";
 import type { Fact, Period } from "../../src/shared/types/index.js";
@@ -69,6 +69,31 @@ it("withholds mismatched, stale, unavailable or untraceable comparisons", () => 
     expect(atAGlance(d).items[0].label).toBe("Limit");
     expect(overview(d)).not.toContain("$1.37");
   }
+});
+
+it("groups overview insights into explicit strength and closer-look sections with honest limits", () => {
+  const data = curated("aapl");
+  const groups = groupInsights(atAGlance(data).items);
+  expect(groups.map((group) => group.heading)).toContain("What looks strong");
+  expect(groups.map((group) => group.heading)).toContain("What needs a closer look");
+  expect(groups.every((group) => group.items.length > 0)).toBe(true);
+  expect(groupInsights([{ label: "Limit", text: "No comparison.", links: [] }]).map((g) => g.heading))
+    .toEqual(["Evidence limit"]);
+
+  const html = overview(data);
+  expect(html).toContain("What looks strong");
+  expect(html).toContain("What needs a closer look");
+  expect(html).toContain("Rule-based comparison is ready by default; AI debate is optional.");
+  expect(html).toContain("Open Bull vs. Bear comparison");
+
+  const empty = sample();
+  empty.facts = [];
+  empty.calculations = [];
+  const emptyHtml = overview(empty);
+  expect(emptyHtml).toContain("Evidence limit");
+  expect(emptyHtml).not.toContain("What looks strong");
+  expect(emptyHtml).not.toContain("What needs a closer look");
+  expect(emptyHtml).toContain("does not make a strength or concern call");
 });
 
 it("describes losses, break-even, outflows and bank limits without advice", () => {

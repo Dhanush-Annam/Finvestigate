@@ -697,24 +697,31 @@
 /* Three-column editorial explainer */
 .how-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 28px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 24px;
   padding: 36px 0;
   border-bottom: 1px solid var(--border-hairline);
 }
 
+.how-strip > div {
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 2px solid var(--accent-border);
+}
+
 .how-strip h2 {
   font-family: var(--font-serif);
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 600;
   color: var(--text-primary);
   margin-bottom: 6px;
   letter-spacing: -0.015em;
+  line-height: 1.25;
 }
 
 .how-strip p {
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: 13.5px;
+  line-height: 1.58;
   color: var(--text-secondary);
 }
 
