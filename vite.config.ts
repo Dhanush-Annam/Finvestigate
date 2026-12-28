@@ -21,6 +21,10 @@ export default defineConfig({
     configureServer: mountApi,
     configurePreviewServer: mountApi,
   }],
+  build: {
+    // Keep fonts as same-origin assets under the production CSP.
+    assetsInlineLimit: (filePath) => /\.(?:woff2?|ttf|otf)$/i.test(filePath) ? false : undefined,
+  },
   server: {
     port: 5173,
   },
